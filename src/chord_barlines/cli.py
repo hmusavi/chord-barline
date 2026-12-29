@@ -8,8 +8,10 @@ from itertools import groupby
 from pathlib import Path
 
 from pdfplumber.utils.exceptions import PdfminerException
+from pypdf.errors import PyPdfError
 
-from .extract import NoTextError, extract_chords
+from .draw import BarListError, draw_bars, number_chords, parse_bar_list
+from .extract import Extraction, NoTextError, extract_chords
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -18,14 +20,41 @@ def main(argv: list[str] | None = None) -> int:
     extract = commands.add_parser("extract", help="list chords and positions")
     extract.add_argument("pdf", type=Path)
     extract.add_argument("--json", action="store_true", help="print JSON")
+    draw = commands.add_parser("draw", help="draw bar lines on a copy of the chart")
+    draw.add_argument("pdf", type=Path)
+    draw.add_argument("bars", type=Path, help="text file listing the bar lines")
+    draw.add_argument(
+        "-o", "--output", type=Path, help="default: <chart>-bars.pdf beside the chart"
+    )
+    number = commands.add_parser(
+        "number", help="write a copy of the chart with the chord numbers on it"
+    )
+    number.add_argument("pdf", type=Path)
+    number.add_argument(
+        "-o", "--output", type=Path, help="default: <chart>-numbered.pdf"
+    )
+    commands.add_parser("app", help="open the chat app in a browser")
     args = parser.parse_args(argv)
+
+    if args.command == "app":
+        from .app import launch  # slow to import
+
+        launch()
+        return 0
 
     try:
         result = extract_chords(args.pdf)
-    except (OSError, NoTextError) as error:
+        if args.command == "draw":
+            return _draw(args, result)
+        if args.command == "number":
+            return _number(args, result)
+    except UnicodeDecodeError:
+        print(f"error: {args.bars} is not a UTF-8 text file", file=sys.stderr)
+        return 1
+    except (OSError, NoTextError, BarListError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-    except PdfminerException:
+    except (PdfminerException, PyPdfError):
         print(f"error: cannot read {args.pdf} as a PDF", file=sys.stderr)
         return 1
 
@@ -50,6 +79,21 @@ def main(argv: list[str] | None = None) -> int:
         )
     if not result.chords:
         print("warning: no chord lines found", file=sys.stderr)
+    return 0
+
+
+def _number(args: argparse.Namespace, chart: Extraction) -> int:
+    output = args.output or args.pdf.with_name(f"{args.pdf.stem}-numbered.pdf")
+    number_chords(args.pdf, output, chart)
+    print(f"wrote {output} ({len(chart.chords)} chords)")
+    return 0
+
+
+def _draw(args: argparse.Namespace, chart: Extraction) -> int:
+    bars = parse_bar_list(args.bars.read_text(encoding="utf-8-sig"))
+    output = args.output or args.pdf.with_name(f"{args.pdf.stem}-bars.pdf")
+    draw_bars(args.pdf, output, bars, chart)
+    print(f"wrote {output} ({len(bars)} bar lines)")
     return 0
 
 

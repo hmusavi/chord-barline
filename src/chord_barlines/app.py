@@ -1,0 +1,173 @@
+"""The chat app: a chart preview beside a conversation with Claude."""
+
+from collections.abc import Iterator
+
+import gradio as gr
+import pypdfium2
+from dotenv import find_dotenv, load_dotenv
+from pdfplumber.utils.exceptions import PdfminerException
+from PIL import Image
+from pypdf.errors import PyPdfError
+
+from .chat import ChatError, Session
+from .draw import BarListError
+from .extract import NoTextError
+
+_SCALE = 2  # preview pixels per point
+SUGGEST = "Work out the bar lines for the whole song."
+
+
+def preview(session: Session) -> list[Image.Image]:
+    """The drawn chart, with chord numbers, as one image per page."""
+    document = pypdfium2.PdfDocument(session.output_numbered)
+    try:
+        return [page.render(scale=_SCALE).to_pil().convert("RGB") for page in document]
+    finally:
+        document.close()
+
+
+def _chart_outputs(session: Session) -> tuple:
+    """Values for the preview, bar list and three download buttons."""
+    return (
+        preview(session),
+        session.bar_list(),
+        gr.update(value=str(session.output_pdf), interactive=True),
+        gr.update(value=str(session.output_numbered), interactive=True),
+        gr.update(value=str(session.output_list), interactive=True),
+    )
+
+
+def open_chart(path: str | None) -> tuple:
+    """Values for: session, title, chat, preview, bar list, three downloads."""
+    no_file = gr.update(value=None, interactive=False)
+    if not path:
+        return None, "", [], [], "", no_file, no_file, no_file
+    try:
+        session = Session(path)
+    except (OSError, NoTextError, BarListError) as error:
+        raise gr.Error(f"Cannot use this chart: {error}") from error
+    except (PdfminerException, PyPdfError) as error:
+        raise gr.Error("This file cannot be read as a PDF.") from error
+    if not session.chart.chords:
+        raise gr.Error("No chord lines were found in this chart.")
+    if session.chart.skipped:
+        places = ", ".join(f"p{s.page} line {s.line}" for s in session.chart.skipped)
+        gr.Warning(f"Some lines look partly like chords but were skipped: {places}")
+    return session, session.title, [], *_chart_outputs(session)
+
+
+def respond(
+    text: str, history: list, session: Session | None, title: str
+) -> Iterator[tuple]:
+    """Values for: message box, chat, preview, bar list, three downloads."""
+    if session is None:
+        raise gr.Error("Open a chart first.")
+    if not text.strip():
+        raise gr.Error("Type a message first.")
+    session.title = title
+    unchanged = (gr.skip(),) * 5
+    history = [*history, {"role": "user", "content": text}]
+
+    def show(reply: str) -> list:
+        return [*history, {"role": "assistant", "content": reply}]
+
+    yield "", show("Working on it…"), *unchanged
+    bars = session.bars
+    reply = ""
+    try:
+        for reply in session.send(text):
+            if session.bars is not bars:
+                bars = session.bars
+                chart = _chart_outputs(session)
+            else:
+                chart = unchanged
+            yield gr.skip(), show(reply or "Working on it…"), *chart
+        yield gr.skip(), show(reply.strip() or "Done."), *unchanged
+    except ChatError as error:
+        problem = f"{reply.strip()}\n\n⚠️ {error}".strip()
+        yield text, show(problem), *_chart_outputs(session)
+
+
+def apply_list(text: str, session: Session | None) -> tuple:
+    """Values for the preview, bar list and three downloads."""
+    if session is None:
+        raise gr.Error("Open a chart first.")
+    try:
+        session.set_bar_list(text)
+    except BarListError as error:
+        raise gr.Error(f"Bar list not applied: {error}") from error
+    return _chart_outputs(session)
+
+
+def build_app() -> gr.Blocks:
+    with gr.Blocks(title="Chord bar lines", analytics_enabled=False) as app:
+        session = gr.State(None)
+        gr.Markdown(
+            "# Chord bar lines\n"
+            "Open a chart, then ask Claude to add the bar lines. Claude receives "
+            "the song title, chords, section names and your messages. It does not "
+            "receive the lyrics or the PDF."
+        )
+        with gr.Row():
+            with gr.Column():
+                upload = gr.File(label="Chart (PDF)", file_types=[".pdf"], height=110)
+                title = gr.Textbox(label="Song and artist (helps Claude)")
+                chat = gr.Chatbot(label="Claude", height=420, buttons=["copy"])
+                message = gr.Textbox(
+                    label="Message",
+                    placeholder="For example: chord 7 lasts two bars",
+                )
+                with gr.Row():
+                    suggest = gr.Button("Suggest all bar lines", variant="primary")
+                    send = gr.Button("Send")
+            with gr.Column():
+                pages = gr.Gallery(
+                    label="Preview with chord numbers",
+                    columns=1,
+                    height=640,
+                    object_fit="contain",
+                )
+                with gr.Row():
+                    pdf = gr.DownloadButton("Download PDF", interactive=False)
+                    numbered = gr.DownloadButton(
+                        "Download numbered PDF", interactive=False
+                    )
+                    text = gr.DownloadButton("Download bar list", interactive=False)
+                with gr.Accordion("Edit the bar list by hand", open=False):
+                    bars = gr.Textbox(
+                        label="Bar list",
+                        info="5 = before chord 5. 5+40 = 40 points right of its start.",
+                        lines=8,
+                    )
+                    apply = gr.Button("Apply")
+
+        chart = [pages, bars, pdf, numbered, text]
+        # One event at a time: they all change the same session.
+        serial = {"concurrency_id": "session", "concurrency_limit": 1}
+        upload.change(open_chart, upload, [session, title, chat, *chart], **serial)
+        gr.on(
+            [message.submit, send.click],
+            respond,
+            [message, chat, session, title],
+            [message, chat, *chart],
+            **serial,
+        )
+        suggest.click(
+            lambda *args: (yield from respond(SUGGEST, *args)),
+            [chat, session, title],
+            [message, chat, *chart],
+            **serial,
+        )
+        chat.clear(
+            lambda current: current and current.restart_conversation(),
+            session,
+            None,
+            **serial,
+        )
+        apply.click(apply_list, [bars, session], chart, **serial)
+    return app
+
+
+def launch() -> None:
+    load_dotenv(find_dotenv(usecwd=True))
+    build_app().launch(inbrowser=True)

@@ -30,6 +30,13 @@ _IGNORED = re.compile(
     re.VERBOSE | re.IGNORECASE,
 )
 
+# A line holding nothing but a section heading, such as "[Verse 2]".
+_SECTION = re.compile(
+    r"\[?(?:intro|verse|pre-?chorus|chorus|refrain|bridge|solo|interlude"
+    r"|instrumental|outro|coda|ending)\s*\d*\]?:?",
+    re.IGNORECASE,
+)
+
 _LINE_TOLERANCE = 3  # points
 
 
@@ -52,6 +59,16 @@ class Chord:
 
 
 @dataclass(frozen=True)
+class Mark:
+    """A section heading, or a non-chord mark on a chord line ("|", "x2")."""
+
+    text: str
+    page: int
+    line: int
+    x0: float
+
+
+@dataclass(frozen=True)
 class SkippedLine:
     """A line that looked partly like chords but was not used."""
 
@@ -65,6 +82,7 @@ class Extraction:
     page_sizes: list[tuple[float, float]]  # (width, height) of each page
     chords: list[Chord]
     skipped: list[SkippedLine]
+    marks: list[Mark]
 
 
 def parse_chord(token: str) -> str | None:
@@ -95,6 +113,7 @@ def extract_chords(pdf_path: str | Path) -> Extraction:
     page_sizes: list[tuple[float, float]] = []
     chords: list[Chord] = []
     skipped: list[SkippedLine] = []
+    marks: list[Mark] = []
     found_text = False
 
     with pdfplumber.open(pdf_path) as pdf:
@@ -104,6 +123,11 @@ def extract_chords(pdf_path: str | Path) -> Extraction:
             found_text = found_text or bool(lines)
 
             for line_no, line in enumerate(lines, start=1):
+                text = " ".join(word["text"] for word in line)
+                if _SECTION.fullmatch(text):
+                    x0 = round(line[0]["x0"], 2)
+                    marks.append(Mark(text, page_no, line_no, x0))
+                    continue
                 parsed = [(word, parse_chord(word["text"])) for word in line]
                 hits = [(word, name) for word, name in parsed if name]
                 misses = [
@@ -116,6 +140,12 @@ def extract_chords(pdf_path: str | Path) -> Extraction:
                         top = round(min(w["top"] for w in line), 2)
                         skipped.append(SkippedLine(page_no, line_no, top))
                     continue
+                if hits:
+                    marks += [
+                        Mark(word["text"], page_no, line_no, round(word["x0"], 2))
+                        for word, name in parsed
+                        if not name
+                    ]
                 for word, name in hits:
                     chords.append(
                         Chord(
@@ -132,4 +162,4 @@ def extract_chords(pdf_path: str | Path) -> Extraction:
 
     if not found_text:
         raise NoTextError("no selectable text found; the PDF may be a scan")
-    return Extraction(page_sizes, chords, skipped)
+    return Extraction(page_sizes, chords, skipped, marks)

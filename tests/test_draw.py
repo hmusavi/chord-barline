@@ -1,0 +1,139 @@
+import pdfplumber
+import pytest
+from pypdf import PdfWriter
+from pypdf.generic import RectangleObject
+from test_extract import make_pdf
+
+from chord_barlines.cli import main
+from chord_barlines.draw import Bar, BarListError, parse_bar_list
+from chord_barlines.extract import extract_chords
+
+
+@pytest.fixture
+def chart(tmp_path):
+    return make_pdf(
+        tmp_path / "chart.pdf",
+        [(50, 100, "G    D Em"), (50, 114, "A paper boat goes by")],
+        [(80, 100, "Em")],
+    )
+
+
+def run(chart, text, *extra):
+    bars = chart.with_name("bars.txt")
+    bars.write_text(text, encoding="utf-8")
+    return main(["draw", str(chart), str(bars), *map(str, extra)])
+
+
+def drawn(path):
+    with pdfplumber.open(path) as pdf:
+        return [
+            (page.page_number, line["x0"], line["top"], line["bottom"])
+            for page in pdf.pages
+            for line in page.lines
+        ]
+
+
+def test_parse():
+    assert parse_bar_list("# verse\n1, 3 # x\n\n4+60.5") == [
+        Bar(1, None, 2),
+        Bar(3, None, 2),
+        Bar(4, 60.5, 4),
+    ]
+
+
+@pytest.mark.parametrize("text", ["", "# only", "x", "-1", "3-4", "2+", "1.5"])
+def test_parse_errors(text):
+    with pytest.raises(BarListError):
+        parse_bar_list(text)
+
+
+def test_draws_on_a_copy(chart):
+    original = chart.read_bytes()
+    assert run(chart, "1 2 2+4 4") == 0
+
+    assert chart.read_bytes() == original
+    output = chart.with_name("chart-bars.pdf")
+    before, after = extract_chords(chart), extract_chords(output)
+    assert after == before
+    g, d, _, em = before.chords
+    expected = [
+        (1, 47, g.top, g.bottom),
+        (1, 77, d.top, d.bottom),
+        (1, 84, d.top, d.bottom),
+        (2, 77, em.top, em.bottom),
+    ]
+    assert len(drawn(output)) == 4
+    for actual, wanted in zip(drawn(output), expected):
+        assert actual == pytest.approx(wanted, abs=0.02)
+
+
+def test_tight_chords_share_the_gap(tmp_path):
+    # G ends at 56, so the gap is 4 points: too narrow for the usual 3.
+    chart = make_pdf(tmp_path / "chart.pdf", [(50, 100, "G"), (60, 100, "D")])
+    assert run(chart, "2") == 0
+    [(_, x, _, _)] = drawn(tmp_path / "chart-bars.pdf")
+    assert x == pytest.approx(58)
+
+
+def test_page_box_not_at_origin(chart):
+    writer = PdfWriter(clone_from=chart)
+    writer.pages[0].mediabox = RectangleObject((20, 30, 600, 800))
+    writer.write(chart)
+    assert run(chart, "1") == 0
+    [(_, x, top, bottom)] = drawn(chart.with_name("chart-bars.pdf"))
+    g = extract_chords(chart).chords[0]
+    assert (x, top, bottom) == pytest.approx((g.x0 - 3, g.top, g.bottom), abs=0.02)
+
+
+@pytest.mark.parametrize("text", ["0", "5", "1+900", "nope"])
+def test_bad_list_writes_nothing(chart, capsys, text):
+    assert run(chart, text) == 1
+    assert "error:" in capsys.readouterr().err
+    assert not chart.with_name("chart-bars.pdf").exists()
+
+
+def test_rotated_page_is_refused(chart, capsys):
+    writer = PdfWriter(clone_from=chart)
+    writer.pages[1].rotate(180)
+    writer.write(chart)
+    assert run(chart, "4") == 1
+    assert "error:" in capsys.readouterr().err
+
+
+def test_never_overwrites_the_chart(chart):
+    original = chart.read_bytes()
+    assert run(chart, "1", "-o", chart) == 1
+    assert chart.read_bytes() == original
+
+
+def test_list_must_be_text(chart, capsys):
+    bars = chart.with_name("bars.txt")
+    bars.write_bytes("1 2".encode("utf-16"))
+    assert main(["draw", str(chart), str(bars)]) == 1
+    assert "UTF-8" in capsys.readouterr().err
+
+
+def test_number_writes_a_numbered_copy(chart, capsys):
+    original = chart.read_bytes()
+    assert main(["number", str(chart)]) == 0
+    assert chart.read_bytes() == original
+
+    with pdfplumber.open(chart.with_name("chart-numbered.pdf")) as pdf:
+        numbers = [
+            (page.page_number, char["text"], char["x0"], char["top"])
+            for page in pdf.pages
+            for char in page.chars
+            if char["fontname"] == "Helvetica"
+        ]
+        assert "paper boat" in pdf.pages[0].extract_text()
+    chords = extract_chords(chart).chords
+    assert [(n[0], n[1]) for n in numbers] == [(1, "1"), (1, "2"), (1, "3"), (2, "4")]
+    for (_, _, x, top), chord in zip(numbers, chords, strict=True):
+        assert x == pytest.approx(chord.x1 + 0.5, abs=0.02)
+        assert abs(top - chord.top) < 4
+
+
+def test_number_never_overwrites_the_chart(chart):
+    original = chart.read_bytes()
+    assert main(["number", str(chart), "-o", str(chart)]) == 1
+    assert chart.read_bytes() == original
