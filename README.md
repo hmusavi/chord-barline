@@ -20,6 +20,7 @@ Adds bar lines to chord-and-lyrics charts in PDF form.
 - [x] 2. Draw bar lines on a copy of the chart from a hand-written list
 - [x] 3. Suggest bar positions with the Claude API (no lyrics sent)
 - [x] 4. Correct wrong bar lines by hand
+- [x] 5. Take bar positions from a music score, without Claude
 
 ## Setup
 
@@ -60,11 +61,14 @@ Restart the app after changing `.env`.
    music score or type them. The song and artist are not printed again if the
    chart already has both as its title.
 3. **Add the sheet music, if you have it.** Choose "Upload music score". This
-   is the best way to get the bars right. See [Sheet music](#sheet-music).
-4. **Choose "Suggest all bar lines".** This can take a minute or more. The
-   preview shows the bar lines, with an orange number beside each chord.
-5. **Play along and check.** Claude cannot hear the song, so expect mistakes.
-   Its reply names the places it is least sure of.
+   is the best way to get the bars right, and with MusicXML it does not need
+   Claude. See [Sheet music](#sheet-music).
+4. **Add the bar lines.** With a score, choose "Add bar lines from the score":
+   this happens on your computer. Without one, choose "Suggest all bar lines
+   with Claude", which can take a minute or more. The preview shows the bar
+   lines, with an orange number beside each chord.
+5. **Play along and check.** Expect some mistakes. The reply names the places
+   to check first.
 6. **Correct mistakes** in either way:
    - Tell Claude, using the chord numbers: "chord 7 lasts two bars", or "two
      chords per bar in the verses".
@@ -88,6 +92,14 @@ chart replaces the current one.
 
 The score should be the same arrangement as the chart, preferably with chord
 symbols above the staff. A different key is fine.
+
+"Add bar lines from the score" matches the chart's chords to the score's chords
+and replaces the whole bar list; the reply keeps a copy of the old one. It needs
+MusicXML, or a MIDI file with full chords. If the score has no chord symbols, the
+chords are worked out from its notes, which is less certain. A score that does
+not fit the chart is refused.
+
+Claude gets the score only if you send a message:
 
 | Format | Files | What Claude receives |
 |---|---|---|
@@ -121,7 +133,8 @@ as MusicXML first. Pages can be misread, so check those results with more care.
 
 ### What is sent to Claude
 
-The Claude API receives the song details, chord names and positions, section
+Nothing is sent unless you send a message, or choose "Suggest all bar lines with
+Claude". Then the Claude API receives the song details, chord names and positions, section
 names, other marks on chord lines, and what you type. It does not receive the
 chart's lyrics or its PDF. For a music score, see [Sheet music](#sheet-music).
 

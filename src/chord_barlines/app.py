@@ -13,6 +13,7 @@ from pypdf.errors import PyPdfError
 from .chat import ChatError, Session
 from .draw import BarListError, Details, DetailsError
 from .extract import NoTextError
+from .match import Match, MatchError
 from .score import FORMATS, ScoreError, load_score
 
 _SCALE = 2  # preview pixels per point
@@ -41,10 +42,10 @@ def _chart_outputs(session: Session) -> tuple:
 
 def open_chart(path: str | None) -> tuple:
     """Values for: session, five details, chat, preview, bar list, three downloads,
-    score button, remove button, score status."""
+    score button, remove button, score status, bar lines button."""
     no_file = gr.update(value=None, interactive=False)
     if not path:
-        return None, *astuple(Details()), [], [], "", no_file, no_file, no_file, *_score_outputs(None)
+        return None, *astuple(Details()), [], [], "", no_file, no_file, no_file, *_score_outputs(None), _bars_button(None)
     try:
         session = Session(path)
     except (OSError, NoTextError, BarListError) as error:
@@ -62,7 +63,14 @@ def open_chart(path: str | None) -> tuple:
         [],
         *_chart_outputs(session),
         *_score_outputs(session),
+        _bars_button(session),
     )
+
+
+def _bars_button(session: Session | None) -> dict:
+    if session and session.score:
+        return gr.update(value="Add bar lines from the score")
+    return gr.update(value="Suggest all bar lines with Claude")
 
 
 def _score_outputs(session: Session | None) -> tuple:
@@ -72,14 +80,14 @@ def _score_outputs(session: Session | None) -> tuple:
         status = "Optional: MusicXML (best), MIDI, PDF, or photos of the pages."
     elif score.sends_pages:
         status = (
-            f"**{score.name}**: ⚠️ these pages, **including any lyrics on them**, "
-            "are sent to Claude when you send a message. Claude then fills in "
-            "the key, tempo and time signature."
+            f"**{score.name}**: only Claude can read a PDF or photo. ⚠️ These pages, "
+            "**including any lyrics on them**, are sent to Claude when you send a "
+            "message. To add the bar lines without Claude, use MusicXML."
         )
     else:
         status = (
-            f"**{score.name}**: only its bars, beats and chords are sent. "
-            "Claude settles any detail still empty when you send a message."
+            f"**{score.name}**: the bar lines are added from it without Claude. "
+            "If you send a message, only its bars, beats and chords are sent."
         )
     return (
         gr.update(interactive=session is not None),
@@ -90,7 +98,7 @@ def _score_outputs(session: Session | None) -> tuple:
 
 def add_score(paths: list[str] | None, session: Session | None, *details: str) -> tuple:
     """Values for: score button, remove button, score status, five details,
-    preview, bar list, three downloads."""
+    preview, bar list, three downloads, bar lines button."""
     if session is None:
         raise gr.Error("Open a chart first.")
     _set_details(session, details)
@@ -113,7 +121,59 @@ def _score_and_chart(session: Session) -> tuple:
         *_score_outputs(session),
         *astuple(session.details),
         *_chart_outputs(session),
+        _bars_button(session),
     )
+
+
+def add_bars(history: list, session: Session | None, *details: str) -> Iterator[tuple]:
+    """Bar lines for the whole song: from the score if there is one, and only
+    otherwise from Claude. The same values as respond."""
+    if session is None or session.score is None:
+        yield from respond(SUGGEST, history, session, *details)
+        return
+    _set_details(session, details)
+    if not session.score.bars:
+        raise gr.Error(
+            "Only Claude can read a PDF or photo. Upload the score as MusicXML, "
+            "or send a message to have Claude read these pages."
+        )
+    before = session.bar_list()
+    try:
+        match = session.bars_from_score()
+    except (MatchError, BarListError) as error:
+        raise gr.Error(
+            f"The bar lines cannot be taken from this score: {error}. Nothing was "
+            "changed. Send a message if you want Claude to try."
+        ) from error
+    history = [
+        *history,
+        {"role": "user", "content": "Add bar lines from the score."},
+        {"role": "assistant", "content": _match_report(match, before)},
+    ]
+    yield gr.skip(), history, *_chart_outputs(session), *astuple(session.details)
+
+
+def _match_report(match: Match, before: str) -> str:
+    rows = ["Bar lines added from the score, without Claude."]
+    if match.transposed:
+        rows.append(
+            "The score is in another key than the chart, so check the key above."
+        )
+    if match.unmatched:
+        numbers = ", ".join(map(str, match.unmatched))
+        rows.append(f"Not found in the score, so check around these chords: {numbers}.")
+    if match.jumps:
+        numbers = ", ".join(map(str, match.jumps))
+        rows.append(
+            "The chart and score continue differently, for example with another "
+            f"repeat, so check from these chords: {numbers}."
+        )
+    if before:
+        rows.append(
+            "This replaced the earlier bar list. To get it back, paste this into "
+            f'"Edit the bar list by hand":\n\n```\n{before}\n```'
+        )
+    return "\n\n".join(rows)
 
 
 def respond(
@@ -185,9 +245,10 @@ def build_app() -> gr.Blocks:
         session = gr.State(None)
         gr.Markdown(
             "# Chord bar lines\n"
-            "Open a chart, then ask Claude to add the bar lines. Claude receives "
-            "the song details, chords, section names and your messages. It does not "
-            "receive the chart's lyrics or its PDF."
+            "Open a chart, then add the bar lines from a music score or with "
+            "Claude. Claude is used only when you send a message, or ask for bar "
+            "lines without a score. It receives the song details, chords, section "
+            "names and your messages, not the chart's lyrics or its PDF."
         )
         with gr.Row():
             with gr.Column():
@@ -219,7 +280,9 @@ def build_app() -> gr.Blocks:
                     placeholder="For example: chord 7 lasts two bars",
                 )
                 with gr.Row():
-                    suggest = gr.Button("Suggest all bar lines", variant="primary")
+                    suggest = gr.Button(
+                        "Suggest all bar lines with Claude", variant="primary"
+                    )
                     send = gr.Button("Send")
             with gr.Column():
                 pages = gr.Gallery(
@@ -248,7 +311,10 @@ def build_app() -> gr.Blocks:
         serial = {"concurrency_id": "session", "concurrency_limit": 1}
         score_info = [score, remove, score_status]
         upload.change(
-            open_chart, upload, [session, *details, chat, *chart, *score_info], **serial
+            open_chart,
+            upload,
+            [session, *details, chat, *chart, *score_info, suggest],
+            **serial,
         )
         gr.on(
             [box.input for box in details],
@@ -262,13 +328,13 @@ def build_app() -> gr.Blocks:
         score.upload(
             add_score,
             [score, session, *details],
-            [*score_info, *details, *chart],
+            [*score_info, *details, *chart, suggest],
             **serial,
         )
         remove.click(
             remove_score,
             [session, *details],
-            [*score_info, *details, *chart],
+            [*score_info, *details, *chart, suggest],
             **serial,
         )
         gr.on(
@@ -279,7 +345,7 @@ def build_app() -> gr.Blocks:
             **serial,
         )
         suggest.click(
-            lambda *args: (yield from respond(SUGGEST, *args)),
+            add_bars,
             [chat, session, *details],
             [message, chat, *chart, *details],
             **serial,

@@ -6,8 +6,10 @@ PDFs and pictures are passed on as they are, including any lyrics on the page.
 
 import base64
 import io
+import math
 import re
 import warnings
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,11 +32,22 @@ class ScoreError(ValueError):
 
 
 @dataclass(frozen=True)
+class ScoreBar:
+    """A bar in playing order. Beats count from 1."""
+
+    beats: int
+    chords: tuple[tuple[float, str], ...]  # (beat, chord symbol)
+    # (beat, pitch class, is lowest, length), if the score has no chord symbols
+    notes: tuple[tuple[float, int, bool, float], ...] = ()
+
+
+@dataclass(frozen=True)
 class Score:
     name: str
     content: list[dict]  # content blocks for the Claude API
     sends_pages: bool  # whether the pages themselves are sent, lyrics included
     details: Details = Details()  # key, tempo and time signature, where known
+    bars: tuple[ScoreBar, ...] = ()  # empty if only Claude can read the score
 
 
 def load_score(paths: list[str | Path]) -> Score:
@@ -42,11 +55,12 @@ def load_score(paths: list[str | Path]) -> Score:
     files = [Path(path) for path in paths]
     if not files:
         raise ScoreError("no file was chosen")
-    content, size, details = [], 0, Details()
+    content, size, details, bars = [], 0, Details(), []
     for file in files:
         suffix = file.suffix.lower()
         if suffix in NOTATION:
-            text, found = read_notation(file)
+            text, found, read = read_notation(file)
+            bars += read
             if details == Details():
                 details = found
             content.append({"type": "text", "text": f"<score>\n{text}\n</score>"})
@@ -66,7 +80,13 @@ def load_score(paths: list[str | Path]) -> Score:
     if size > _MAX_BYTES:
         raise ScoreError(f"the score is larger than {_MAX_BYTES // 1_000_000} MB")
     sends_pages = any(file.suffix.lower() not in NOTATION for file in files)
-    return Score(", ".join(file.name for file in files), content, sends_pages, details)
+    return Score(
+        name=", ".join(file.name for file in files),
+        content=content,
+        sends_pages=sends_pages,
+        details=details,
+        bars=() if sends_pages else tuple(bars),
+    )
 
 
 def _block(kind: str, media_type: str, data: bytes) -> dict:
@@ -106,8 +126,10 @@ def _read_picture(path: Path) -> bytes:
     return output.getvalue()
 
 
-def read_notation(path: Path) -> tuple[str, Details]:
-    """Each bar's harmony in playing order, and the key, tempo and metre.
+def read_notation(path: Path) -> tuple[str, Details, list[ScoreBar]]:
+    """A description for Claude, the key, tempo and metre, and the bars.
+
+    The description and bars give the harmony in playing order.
 
     Never includes lyrics.
     """
@@ -120,7 +142,8 @@ def read_notation(path: Path) -> tuple[str, Details]:
             if not isinstance(score, stream.Score):
                 raise ScoreError(f"{path.name} does not contain a single score")
             details = _details(score)
-            return _describe(score, details), details
+            text, bars = _describe(score, details)
+            return text, details, bars
     except ScoreError:
         raise
     except Exception as error:  # music21 raises many unrelated types
@@ -196,7 +219,7 @@ def _span(speeds: list[int]) -> str:
     return f"{low}" if low == high else f"{low}\u2013{high}"
 
 
-def _describe(score, details: Details) -> str:
+def _describe(score, details: Details) -> tuple[str, list[ScoreBar]]:
     from music21 import repeat
 
     rows = []
@@ -219,11 +242,11 @@ def _describe(score, details: Details) -> str:
     symbols = [len(part.recurse().getElementsByClass("ChordSymbol")) for part in parts]
     if any(symbols):
         source = parts[symbols.index(max(symbols))]
-        harmony = _chord_symbols
+        has_symbols = True
         rows.append("Each entry is chord@beat. A bar with no entry holds the last chord.")
     else:
         source = score.chordify()
-        harmony = _notes_by_beat
+        has_symbols = False
         rows.append(
             "The score has no chord symbols. Each entry is the notes sounding "
             "in a beat, lowest first, as notes@beat."
@@ -237,38 +260,59 @@ def _describe(score, details: Details) -> str:
         sharps = signature.sharps
         rows.append(f"Key signature: {abs(sharps)} {'flats' if sharps < 0 else 'sharps'}")
         break
-    metre = None
+    metre, beats, found = None, 4, []
     for index, bar in enumerate(bars):
         for mark in marks[index].getElementsByClass("RehearsalMark") if marks[index:] else ():
             rows.append(f"[{mark.content}]")
         signature = bar.timeSignature
         if signature and signature.ratioString != metre:
-            metre = signature.ratioString
+            metre, beats = signature.ratioString, signature.beatCount
             rows.append(f"Time signature: {metre}")
         label = f"bar {index + 1}"
         if bar.number != index + 1:
             label += f" (printed as {bar.number})"
         if index == 0 and bar.duration.quarterLength < bar.barDuration.quarterLength:
             label += " (pickup)"
-        rows.append(f"{label}: {harmony(bar)}".rstrip())
-    return "\n".join(rows)
+        if has_symbols:
+            symbols = _chord_symbols(bar)
+            text = " ".join(f"{name}@{beat:g}" for beat, name in symbols)
+            found.append(ScoreBar(beats, tuple(symbols)))
+        else:
+            text = _notes_by_beat(bar)
+            found.append(ScoreBar(beats, (), tuple(_notes(bar))))
+        rows.append(f"{label}: {text}".rstrip())
+    return "\n".join(rows), found
 
 
-def _chord_symbols(bar) -> str:
+def _beat(element) -> float:
+    """The beat it starts on. Without a time signature, count quarter notes."""
+    beat = float(element.beat)
+    return float(element.offset) + 1 if math.isnan(beat) else beat
+
+
+def _chord_symbols(bar) -> list[tuple[float, str]]:
     entries = []
     for symbol in bar.recurse().getElementsByClass("ChordSymbol"):
         # music21 writes flats as "-".
         name = re.sub(r"(?<=[A-G])-", "b", symbol.figure or "")
         if "Cannot Be Identified" in name:
             name = symbol.root().name.replace("-", "b") + "?"
-        entries.append(f"{name}@{float(symbol.beat):g}")
-    return " ".join(entries)
+        entries.append((_beat(symbol), name))
+    return entries
+
+
+def _notes(bar) -> Iterator[tuple[float, int, bool, float]]:
+    for chord in bar.recurse().getElementsByClass("Chord"):
+        lowest = min(pitch.ps for pitch in chord.pitches)
+        for pitch in chord.pitches:
+            length = float(chord.quarterLength)
+            yield _beat(chord), pitch.pitchClass, pitch.ps == lowest, length
 
 
 def _notes_by_beat(bar) -> str:
     beats: dict[int, dict[str, float]] = {}
     for chord in bar.recurse().getElementsByClass("Chord"):
-        notes = beats.setdefault(int(chord.beat), {})
+        notes = beats.setdefault(int(_beat(chord)), {})
         for pitch in chord.pitches:
             name = pitch.name.replace("-", "b")
             notes[name] = min(pitch.ps, notes.get(name, pitch.ps))

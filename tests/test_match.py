@@ -1,0 +1,113 @@
+import gradio as gr
+import pytest
+from music21 import note, stream
+from test_chat import fake_client, text
+from test_extract import make_pdf
+from test_score import make_score
+
+from chord_barlines import app
+from chord_barlines.extract import extract_chords
+from chord_barlines.match import MatchError, _parse, match_bars
+from chord_barlines.score import ScoreBar, load_score
+
+
+def bars(*chords):
+    """4/4 bars, each a string such as "G D@3"."""
+    return tuple(
+        ScoreBar(4, tuple((float(b or 1), n) for n, _, b in (c.partition("@") for c in bar.split())))
+        for bar in chords
+    )
+
+
+@pytest.fixture
+def match(tmp_path):
+    def run(lines, *score):
+        words = [(50, 100 + 30 * i, line) for i, line in enumerate(lines)]
+        chart = extract_chords(make_pdf(tmp_path / "c.pdf", words))
+        return match_bars(chart, bars(*score))
+
+    return run
+
+
+def starts(result):
+    return [bar.chord for bar in result.bars if bar.offset is None]
+
+
+def test_two_chords_share_a_bar(match):
+    result = match(["G    D    Em    C"], "G D@3", "Em", "C")
+    assert starts(result) == [1, 3, 4]
+    assert result.unmatched == [] and result.jumps == []
+
+
+def test_held_chord_gets_a_line_and_the_song_a_closing_one(match):
+    result = match(["G          D    C"], "G", "", "D", "C")
+    assert starts(result) == [1, 2, 3]
+    assert [bar.chord for bar in result.bars if bar.offset] == [1, 3]
+
+
+def test_printed_bar_lines_are_not_doubled(match):
+    result = match(["| G | D    Em |", "C    D"], "G", "D", "Em", "C", "D")
+    assert starts(result) == [3, 4, 5]
+
+
+def test_other_key_and_simplified_chords(match):
+    result = match(["G    D    Em    C"], "A E/G#@3", "F#m7", "Dmaj7")
+    assert starts(result) == [1, 3, 4]
+    assert result.transposed == 2
+
+
+def test_chart_may_repeat_what_the_score_has_once(match):
+    lines = ["G    C    D    G", "Em    A    D", "G    C    D    G"]
+    result = match(lines, "G C@3", "D G@3", "Em", "A", "D")
+    assert starts(result) == [1, 3, 5, 6, 7, 8, 10]
+    assert result.jumps == [8]
+
+
+def test_chord_missing_from_the_score_is_reported(match):
+    result = match(["G    C    F#    D    G"], "G", "C", "D", "G")
+    assert result.unmatched == [3]
+    assert starts(result) == [1, 2, 4, 5]
+
+
+def test_another_song_is_refused(match):
+    with pytest.raises(MatchError, match="another song"):
+        match(["G    Bb    F#m    C#"], "D", "D", "D")
+
+
+@pytest.mark.parametrize(
+    "one, other",
+    [("Bm7", "D/B"), ("F#m7", "A/F#"), ("Cmaj7", "CM7"), ("Dm7b5", "Fm/D")],
+)
+def test_the_same_notes_under_two_names(one, other):
+    assert _parse(one)[0] == _parse(other)[0]
+
+
+def test_unaccompanied_melody_is_explained(tmp_path):
+    part = stream.Part([note.Note(n, quarterLength=1) for n in ("G4", "B4", "D5", "C5") * 4])
+    path = tmp_path / "m.mid"
+    stream.Score([part]).write("midi", fp=str(path))
+    chart = extract_chords(make_pdf(tmp_path / "c.pdf", [(50, 100, "G    C")]))
+    with pytest.raises(MatchError, match="one note at a time"):
+        match_bars(chart, load_score([path]).bars)
+
+
+def test_app_uses_the_score_and_not_claude(tmp_path):
+    chart = make_pdf(tmp_path / "Boat.pdf", [(50, 100, "G    D    Em    C")])
+    session, *details = app.open_chart(str(chart))[:6]
+    session._client, requests = fake_client(text("From Claude"))
+    list(app.add_bars([], session, *details))
+    assert len(requests) == 1  # no score: Claude is asked
+
+    session.set_bar_list("2")
+    path = make_score(tmp_path / "s.musicxml", [[(1, "G"), (3, "D")], [(1, "Em")], [(1, "C")]])
+    outputs = app.add_score([str(path)], session, *details)
+    assert outputs[-1]["value"] == "Add bar lines from the score"
+    history = list(app.add_bars([], session, *details))[-1][1]
+    assert session.bar_list().startswith("1 3 4")
+    assert "```\n2\n```" in history[-1]["content"]
+
+    pages = make_pdf(tmp_path / "s.pdf", [(9, 99, "x")])
+    app.add_score([str(pages)], session, *details)
+    with pytest.raises(gr.Error, match="Only Claude can read"):
+        list(app.add_bars([], session, *details))
+    assert len(requests) == 1

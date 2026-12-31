@@ -19,6 +19,7 @@ from .draw import (
     place_bars,
 )
 from .extract import extract_chords
+from .match import Match, match_bars
 from .score import Score
 
 MODEL = "claude-opus-5-6"
@@ -190,6 +191,12 @@ class Session:
         self.set_details(replace(self.details, **changes))
         self.score = score
         self._details_from_score = Details(**new)
+
+    def bars_from_score(self) -> Match:
+        """Replace all bars with those of the score, without using Claude."""
+        match = match_bars(self.chart, self.score.bars)
+        self._update(match.bars, self.details)
+        return match
 
     def edit_bars(self, add: list[str], remove: list[str]) -> str:
         added = parse_bar_list("\n".join(add)) if add else []

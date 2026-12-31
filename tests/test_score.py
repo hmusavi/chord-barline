@@ -114,7 +114,7 @@ def test_app_warns_when_pages_are_sent(chart, tmp_path):  # noqa: F811
     assert "including any lyrics" in app.add_score([str(pdf)], session, *details)[2]
     assert session.details.key == ""
     xml = make_score(tmp_path / "s.musicxml", [[(1, "G")]])
-    assert "only its bars" in app.add_score([str(xml)], session, *details)[2]
+    assert "without Claude" in app.add_score([str(xml)], session, *details)[2]
     assert session.score.name == "s.musicxml"
     app.remove_score(session, *details)
     assert session.score is None
