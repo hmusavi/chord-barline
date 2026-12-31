@@ -10,7 +10,14 @@ from pathlib import Path
 from pdfplumber.utils.exceptions import PdfminerException
 from pypdf.errors import PyPdfError
 
-from .draw import BarListError, draw_bars, number_chords, parse_bar_list
+from .draw import (
+    BarListError,
+    Details,
+    DetailsError,
+    draw_bars,
+    number_chords,
+    parse_bar_list,
+)
 from .extract import Extraction, NoTextError, extract_chords
 
 
@@ -26,6 +33,12 @@ def main(argv: list[str] | None = None) -> int:
     draw.add_argument(
         "-o", "--output", type=Path, help="default: <chart>-bars.pdf beside the chart"
     )
+    details = draw.add_argument_group("details to print at the top")
+    details.add_argument("--song", default="")
+    details.add_argument("--artist", default="")
+    details.add_argument("--key", default="", help='such as "A major"')
+    details.add_argument("--tempo", default="", help="such as 120")
+    details.add_argument("--time", default="", help="such as 4/4")
     number = commands.add_parser(
         "number", help="write a copy of the chart with the chord numbers on it"
     )
@@ -51,7 +64,7 @@ def main(argv: list[str] | None = None) -> int:
     except UnicodeDecodeError:
         print(f"error: {args.bars} is not a UTF-8 text file", file=sys.stderr)
         return 1
-    except (OSError, NoTextError, BarListError) as error:
+    except (OSError, NoTextError, BarListError, DetailsError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     except (PdfminerException, PyPdfError):
@@ -92,7 +105,8 @@ def _number(args: argparse.Namespace, chart: Extraction) -> int:
 def _draw(args: argparse.Namespace, chart: Extraction) -> int:
     bars = parse_bar_list(args.bars.read_text(encoding="utf-8-sig"))
     output = args.output or args.pdf.with_name(f"{args.pdf.stem}-bars.pdf")
-    draw_bars(args.pdf, output, bars, chart)
+    details = Details(args.song, args.artist, args.key, args.tempo, args.time)
+    draw_bars(args.pdf, output, bars, chart, details)
     print(f"wrote {output} ({len(bars)} bar lines)")
     return 0
 

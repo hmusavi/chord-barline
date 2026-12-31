@@ -51,8 +51,11 @@ Restart the app after changing `.env`.
 
 1. **Open a chart.** Drop the original PDF on "Chart (PDF)". Do not use a
    `-bars` copy, or new bar lines are drawn over the old ones.
-2. **Check "Song and artist"** before your first message. It helps Claude
-   recognise the song.
+2. **Check the song details.** The song and artist come from the file name and
+   help Claude recognise the song. Everything you fill in is printed at the top
+   of the PDF. Claude fills in an empty key, tempo or time signature when it
+   suggests the bar lines; check the tempo, which may be from memory. The song
+   and artist are not printed again if the chart already has both as its title.
 3. **Add the sheet music, if you have it.** Choose "Upload music score". This
    is the best way to get the bars right. See [Sheet music](#sheet-music).
 4. **Choose "Suggest all bar lines".** This can take a minute or more. The
@@ -104,7 +107,7 @@ as MusicXML first. Pages can be misread, so check those results with more care.
 
 ### What is sent to Claude
 
-The Claude API receives the song title, chord names and positions, section
+The Claude API receives the song details, chord names and positions, section
 names, other marks on chord lines, and what you type. It does not receive the
 chart's lyrics or its PDF. For a music score, see [Sheet music](#sheet-music).
 
@@ -131,6 +134,9 @@ uv run chord-barlines number chart.pdf             # writes chart-numbered.pdf
 uv run chord-barlines draw chart.pdf bars.txt      # writes chart-bars.pdf
 uv run pytest                                      # run the tests
 ```
+
+`draw` can also print song details at the top: `--song`, `--artist`, `--key`,
+`--tempo` and `--time`.
 
 `number` and `draw` never change the original chart. They replace an existing
 output file; use `-o` to choose another name. Positions are in PDF points,

@@ -146,6 +146,15 @@ def _describe(score) -> str:
     marks = list(parts[0].getElementsByClass("Measure")) if parts else []
     if not bars:
         raise ScoreError("the score contains no bars")
+    for mark in parts[0].recurse().getElementsByClass("MetronomeMark") if parts else ():
+        if mark.number:
+            unit = mark.referent.fullName.lower()
+            rows.append(f"Tempo: {mark.number:g} per {unit}")
+            break
+    for signature in source.recurse().getElementsByClass("KeySignature"):
+        sharps = signature.sharps
+        rows.append(f"Key signature: {abs(sharps)} {'flats' if sharps < 0 else 'sharps'}")
+        break
     metre = None
     for index, bar in enumerate(bars):
         for mark in marks[index].getElementsByClass("RehearsalMark") if marks[index:] else ():

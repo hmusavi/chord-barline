@@ -6,7 +6,7 @@ import pytest
 from test_extract import make_pdf
 
 from chord_barlines import app
-from chord_barlines.chat import ChatError, Session
+from chord_barlines.chat import ChatError, Session, details_from_name
 from chord_barlines.draw import BarListError
 
 
@@ -95,7 +95,7 @@ def test_claude_edits_the_chart(chart):
     assert session.bar_list() == "1 3\n5+20"
     assert session.output_list.read_text() == "1 3\n5+20\n"
     first, second = requests
-    assert "Song: Paper Boat" in first["messages"][0]["content"]
+    assert "song: Paper Boat\n" in first["messages"][0]["content"]
     assert "goes by" not in json.dumps(requests)
     [result] = second["messages"][-1]["content"]
     assert result["content"] == (
@@ -181,18 +181,50 @@ def test_missing_key_is_explained(chart, monkeypatch, tmp_path):
 
 
 def test_app_shows_reply_and_new_chart(chart):
-    session, title, chat, pages, *_ = app.open_chart(str(chart))
-    assert title == "Paper Boat" and len(pages) == 1
+    session, *details, chat, pages = app.open_chart(str(chart))[:8]
+    assert details == ["Paper Boat", "", "", "", ""] and len(pages) == 1
     session._client, _ = fake_client(edit(["1"]), text("Done"), 429)
 
-    updates = list(app.respond("Go", chat, session, title))
+    updates = list(app.respond("Go", chat, session, *details))
     assert updates[0][0] == ""
     assert updates[-1][1][-1] == {"role": "assistant", "content": "Done"}
     assert "1" in [update[3] for update in updates]
 
-    failed = list(app.respond("More", updates[-1][1], session, title))[-1]
+    failed = list(app.respond("More", updates[-1][1], session, *details))[-1]
     assert failed[0] == "More"  # kept for another try
     assert "rate limit" in failed[1][-1]["content"]
+
+
+def test_claude_fills_in_empty_details(chart):
+    values = {"song": "", "artist": "", "key": "G major", "tempo": "96"}
+    tool_input = {**values, "time_signature": "4/4"}
+    block = {"type": "tool_use", "id": "t1", "name": "set_details", "input": tool_input}
+    client, requests = fake_client(([block], "tool_use"), text("a"), text("b"))
+    session, *details, chat, _ = app.open_chart(str(chart))[:8]
+    session._client = client
+    details[1] = "Me"
+    updates = list(app.respond("Go", chat, session, *details))
+    filled = ("Paper Boat", "Me", "G major", "96", "4/4")
+    assert filled in [update[-5:] for update in updates]
+    assert "artist: Me\nkey: (empty)" in requests[0]["messages"][0]["content"]
+
+    list(app.respond("More", [], session, *filled))
+    assert requests[2]["messages"][-1]["content"] == "More"
+    app.apply_details(session, "Paper Boat", "Me", "D major", "96", "4/4")
+    assert session.details.key == "D major"
+
+
+@pytest.mark.parametrize(
+    "name, artist, song",
+    [
+        ("Don McLean - American Pie - Chords", "Don McLean", "American Pie"),
+        ("Soul Sister", "", "Soul Sister"),
+        ("Chords", "", "Chords"),
+    ],
+)
+def test_details_from_file_name(name, artist, song):
+    details = details_from_name(name)
+    assert (details.artist, details.song) == (artist, song)
 
 
 def test_app_builds():

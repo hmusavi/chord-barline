@@ -1,4 +1,4 @@
-"""Draw bar lines or chord numbers on a copy of a chart."""
+"""Draw bar lines, song details or chord numbers on a copy of a chart."""
 
 import re
 from collections import defaultdict
@@ -16,17 +16,71 @@ _GAP = 3  # points between a bar line and the chord after it
 _LINE_WIDTH = 1  # points
 _NUMBER_SIZE = 6  # points
 _NUMBER_COLOUR = "0.76 0.25 0.05"  # orange, as red, green and blue
-_FONT = DictionaryObject(
+_TITLE_SIZE = 13  # points
+_DETAILS_SIZE = 9.5  # points
+_PAGE_MARGIN = 18  # points kept free above the details
+
+
+def _font(name: str) -> DictionaryObject:
+    return DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject(name),
+            NameObject("/Encoding"): NameObject("/WinAnsiEncoding"),
+        }
+    )
+
+
+_FONTS = DictionaryObject(
     {
-        NameObject("/Type"): NameObject("/Font"),
-        NameObject("/Subtype"): NameObject("/Type1"),
-        NameObject("/BaseFont"): NameObject("/Helvetica"),
+        NameObject("/Num"): _font("/Helvetica"),
+        NameObject("/Bold"): _font("/Helvetica-Bold"),
     }
 )
 
 
 class BarListError(ValueError):
     """The bar list is malformed or does not fit the chart."""
+
+
+class DetailsError(ValueError):
+    """The song details cannot be printed."""
+
+
+@dataclass(frozen=True)
+class Details:
+    """What to print at the top of the chart. Empty values are left out."""
+
+    song: str = ""
+    artist: str = ""
+    key: str = ""  # key or scale, such as "A major"
+    tempo: str = ""  # a bare number means beats per minute
+    time_signature: str = ""
+
+    def lines(self, heading: str = "") -> list[tuple[str, float, str]]:
+        """The (font, size, text) of each line to print.
+
+        The song and artist are left out if the chart's own heading has both.
+        """
+        lines = []
+        names = [name.strip() for name in (self.song, self.artist) if name.strip()]
+        if names and not all(_letters(name) in _letters(heading) for name in names):
+            lines.append(("/Bold", _TITLE_SIZE, " \u2013 ".join(names)))
+        tempo = self.tempo.strip()
+        facts = {
+            "Key": self.key.strip(),
+            "Tempo": f"{tempo} BPM" if tempo.isdecimal() else tempo,
+            "Time": self.time_signature.strip(),
+        }
+        text = "   \u2022   ".join(f"{k}: {v}" for k, v in facts.items() if v)
+        if text:
+            lines.append(("/Num", _DETAILS_SIZE, text))
+        return lines
+
+
+def _letters(text: str) -> str:
+    return "".join(char for char in text.casefold() if char.isalnum())
 
 
 @dataclass(frozen=True)
@@ -95,9 +149,13 @@ def place_bars(bars: list[Bar], chart: Extraction) -> list[BarLine]:
 
 
 def draw_bars(
-    pdf_path: Path, output_path: Path, bars: list[Bar], chart: Extraction
+    pdf_path: Path,
+    output_path: Path,
+    bars: list[Bar],
+    chart: Extraction,
+    details: Details = Details(),
 ) -> None:
-    """Write a copy of the PDF with the bar lines added.
+    """Write a copy of the PDF with the bar lines and song details added.
 
     chart must be the result of extract_chords for the same PDF.
     """
@@ -110,7 +168,8 @@ def draw_bars(
             f"0 G {_LINE_WIDTH} w {line.x:.2f} {height - line.top:.2f} m "
             f"{line.x:.2f} {height - line.bottom:.2f} l S"
         )
-    _write_copy(pdf_path, output_path, commands, [(ln.page, ln.x) for ln in lines])
+    positions = [(line.page, line.x) for line in lines]
+    _write_copy(pdf_path, output_path, commands, positions, chart, details)
 
 
 def number_chords(pdf_path: Path, output_path: Path, chart: Extraction) -> None:
@@ -132,6 +191,8 @@ def _write_copy(
     output_path: Path,
     commands: dict[int, list[str]],
     positions: Iterable[tuple[int, float]] = (),
+    chart: Extraction | None = None,
+    details: Details = Details(),
 ) -> None:
     """Copy the PDF, adding drawing commands to pages (numbered from 1).
 
@@ -145,6 +206,8 @@ def _write_copy(
         box = writer.pages[page_no - 1].mediabox
         if not box.left <= x <= box.right:
             raise BarListError(f"a bar line on page {page_no} would fall off the page")
+    if chart and (title := details.lines(chart.heading)):
+        commands[1] = commands.get(1, []) + _add_title(writer.pages[0], title, chart)
     for page_no, page_commands in commands.items():
         page = writer.pages[page_no - 1]
         if page.rotation % 360:
@@ -156,8 +219,49 @@ def _write_copy(
         overlay.mediabox = overlay.cropbox = overlay.trimbox = box
         overlay[NameObject("/Contents")] = stream
         overlay[NameObject("/Resources")] = DictionaryObject(
-            {NameObject("/Font"): DictionaryObject({NameObject("/Num"): _FONT})}
+            {NameObject("/Font"): _FONTS}
         )
         page.merge_page(overlay)
 
     writer.write(output_path)
+
+
+def _add_title(
+    page: PageObject, title: list[tuple[str, float, str]], chart: Extraction
+) -> list[str]:
+    """Commands that print the title above everything else on the page.
+
+    If the top margin is too small, the page is made taller to fit.
+    """
+    box = page.cropbox
+    left, content_top = chart.content_start
+    free = float(box.top) - (chart.page_sizes[0][1] - content_top)
+    needed = _PAGE_MARGIN + sum(size * 1.35 for _, size, _ in title) + 10
+    top = float(box.top) + max(0, needed - free)
+    if needed > free:
+        box.top = top
+        page.cropbox = box
+        if page.mediabox.top < top:
+            media = page.mediabox
+            media.top = top
+            page.mediabox = media
+
+    room = float(box.right) - left - _PAGE_MARGIN
+    commands, y = [], top - _PAGE_MARGIN
+    for font, size, text in title:
+        text = text.replace("\u266f", "#").replace("\u266d", "b")
+        try:
+            encoded = text.encode("cp1252")
+        except UnicodeEncodeError as error:
+            raise DetailsError(
+                f'"{text[error.start]}" cannot be printed; use Latin letters'
+            ) from error
+        # Helvetica averages about 0.56 of its size per character.
+        fitted = min(size, room / (0.56 * len(text)))
+        y -= size
+        commands.append(
+            f"BT 0 g {font} {fitted:.2f} Tf {left:.2f} {y:.2f} Td "
+            f"<{encoded.hex()}> Tj ET"
+        )
+        y -= size * 0.35
+    return commands

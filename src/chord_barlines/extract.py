@@ -83,6 +83,21 @@ class Extraction:
     chords: list[Chord]
     skipped: list[SkippedLine]
     marks: list[Mark]
+    content_start: tuple[float, float]  # left and top of what is on page 1
+    heading: str  # text above the first chord line of page 1
+
+
+def _content_start(page) -> tuple[float, float]:
+    """The left edge of the text and the top of everything on the page."""
+    items = [
+        item
+        for item in [*page.chars, *page.images, *page.rects, *page.curves, *page.lines]
+        if item["bottom"] - item["top"] < page.height / 2  # not a background
+        and item["bottom"] > 0
+    ]
+    top = min((item["top"] for item in items), default=float(page.height))
+    left = min((char["x0"] for char in page.chars), default=0)
+    return round(float(left), 2), round(float(max(top, 0)), 2)
 
 
 def parse_chord(token: str) -> str | None:
@@ -115,15 +130,21 @@ def extract_chords(pdf_path: str | Path) -> Extraction:
     skipped: list[SkippedLine] = []
     marks: list[Mark] = []
     found_text = False
+    content_start = (0.0, 0.0)
+    heading: list[str] = []
 
     with pdfplumber.open(pdf_path) as pdf:
         for page_no, page in enumerate(pdf.pages, start=1):
             page_sizes.append((float(page.width), float(page.height)))
             lines = _group_lines(page.extract_words())
+            if page_no == 1:
+                content_start = _content_start(page)
             found_text = found_text or bool(lines)
 
             for line_no, line in enumerate(lines, start=1):
                 text = " ".join(word["text"] for word in line)
+                if page_no == 1 and not chords:
+                    heading.append(text)
                 if _SECTION.fullmatch(text):
                     x0 = round(line[0]["x0"], 2)
                     marks.append(Mark(text, page_no, line_no, x0))
@@ -162,4 +183,6 @@ def extract_chords(pdf_path: str | Path) -> Extraction:
 
     if not found_text:
         raise NoTextError("no selectable text found; the PDF may be a scan")
-    return Extraction(page_sizes, chords, skipped, marks)
+    return Extraction(
+        page_sizes, chords, skipped, marks, content_start, "\n".join(heading)
+    )

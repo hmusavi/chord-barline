@@ -137,3 +137,50 @@ def test_number_never_overwrites_the_chart(chart):
     original = chart.read_bytes()
     assert main(["number", str(chart), "-o", str(chart)]) == 1
     assert chart.read_bytes() == original
+
+
+def details_page(chart, *options):
+    assert run(chart, "1", *options) == 0
+    with pdfplumber.open(chart.with_name("chart-bars.pdf")) as pdf:
+        page = pdf.pages[0]
+        return float(page.height), page.extract_text_lines(), page.lines[0]
+
+
+def test_details_are_printed_in_the_top_margin(chart):
+    options = "--song Bølge --artist Me --key Gm --tempo 96 --time 3/4".split()
+    height, lines, _ = details_page(chart, *options)
+    assert height == 800
+    assert lines[0]["text"] == "Bølge \u2013 Me"
+    assert lines[1]["text"].split(" \u2022 ") == ["Key: Gm", "Tempo: 96 BPM", "Time: 3/4"]
+    assert lines[2]["text"].startswith("G")
+    assert lines[1]["bottom"] < lines[2]["top"]
+
+
+def test_page_grows_when_the_top_margin_is_too_small(tmp_path):
+    chart = make_pdf(tmp_path / "chart.pdf", [(50, 20, "G    D")])
+    height, lines, bar = details_page(chart, "--song", "Boat", "--key", "G")
+    assert height > 800
+    assert lines[1]["bottom"] < lines[2]["top"]
+    assert bar["top"] == pytest.approx(lines[2]["top"], abs=0.1)
+
+
+def test_title_already_on_the_chart_is_not_repeated(tmp_path):
+    page = [(50, 60, "BOAT - by The Rowers"), (50, 100, "G    D")]
+    chart = make_pdf(tmp_path / "chart.pdf", page)
+    _, lines, _ = details_page(
+        chart, "--song", "Boat", "--artist", "The Rowers", "--tempo", "Slowly"
+    )
+    assert [line["text"] for line in lines[:2]] == [
+        "Tempo: Slowly",
+        "BOAT - by The Rowers",
+    ]
+
+
+def test_long_title_fits_the_page(chart):
+    _, lines, _ = details_page(chart, "--song", "Wide Moment " * 15)
+    assert lines[0]["x1"] < 600
+
+
+def test_unprintable_details_are_explained(chart, capsys):
+    assert run(chart, "1", "--song", "\u6b4c") == 1
+    assert "cannot be printed" in capsys.readouterr().err

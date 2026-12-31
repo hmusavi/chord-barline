@@ -1,6 +1,7 @@
 """The chat app: a chart preview beside a conversation with Claude."""
 
 from collections.abc import Iterator
+from dataclasses import astuple
 
 import gradio as gr
 import pypdfium2
@@ -10,7 +11,7 @@ from PIL import Image
 from pypdf.errors import PyPdfError
 
 from .chat import ChatError, Session
-from .draw import BarListError
+from .draw import BarListError, Details, DetailsError
 from .extract import NoTextError
 from .score import FORMATS, ScoreError, load_score
 
@@ -39,11 +40,11 @@ def _chart_outputs(session: Session) -> tuple:
 
 
 def open_chart(path: str | None) -> tuple:
-    """Values for: session, title, chat, preview, bar list, three downloads,
+    """Values for: session, five details, chat, preview, bar list, three downloads,
     score button, remove button, score status."""
     no_file = gr.update(value=None, interactive=False)
     if not path:
-        return None, "", [], [], "", no_file, no_file, no_file, *_score_outputs(None)
+        return None, *astuple(Details()), [], [], "", no_file, no_file, no_file, *_score_outputs(None)
     try:
         session = Session(path)
     except (OSError, NoTextError, BarListError) as error:
@@ -57,7 +58,7 @@ def open_chart(path: str | None) -> tuple:
         gr.Warning(f"Some lines look partly like chords but were skipped: {places}")
     return (
         session,
-        session.title,
+        *astuple(session.details),
         [],
         *_chart_outputs(session),
         *_score_outputs(session),
@@ -102,35 +103,56 @@ def remove_score(session: Session | None) -> tuple:
 
 
 def respond(
-    text: str, history: list, session: Session | None, title: str
+    text: str, history: list, session: Session | None, *details: str
 ) -> Iterator[tuple]:
-    """Values for: message box, chat, preview, bar list, three downloads."""
+    """Values for: message box, chat, preview, bar list, three downloads,
+    five details."""
     if session is None:
         raise gr.Error("Open a chart first.")
     if not text.strip():
         raise gr.Error("Type a message first.")
-    session.title = title
-    unchanged = (gr.skip(),) * 5
+    _set_details(session, details)
+    unchanged = (gr.skip(),) * 10
     history = [*history, {"role": "user", "content": text}]
 
     def show(reply: str) -> list:
         return [*history, {"role": "assistant", "content": reply}]
 
     yield "", show("Working on it…"), *unchanged
-    bars = session.bars
+    seen = session.bars, session.details
     reply = ""
     try:
         for reply in session.send(text):
-            if session.bars is not bars:
-                bars = session.bars
-                chart = _chart_outputs(session)
+            if (session.bars, session.details) != seen:
+                seen = session.bars, session.details
+                chart = *_chart_outputs(session), *astuple(session.details)
             else:
                 chart = unchanged
             yield gr.skip(), show(reply or "Working on it…"), *chart
         yield gr.skip(), show(reply.strip() or "Done."), *unchanged
     except ChatError as error:
         problem = f"{reply.strip()}\n\n⚠️ {error}".strip()
-        yield text, show(problem), *_chart_outputs(session)
+        yield (
+            text,
+            show(problem),
+            *_chart_outputs(session),
+            *astuple(session.details),
+        )
+
+
+def _set_details(session: Session, details: tuple[str, ...]) -> None:
+    try:
+        session.set_details(Details(*details))
+    except DetailsError as error:
+        raise gr.Error(f"Song details not printed: {error}") from error
+
+
+def apply_details(session: Session | None, *details: str) -> tuple:
+    """Values for the preview, bar list and three downloads."""
+    if session is None:
+        return (gr.skip(),) * 5
+    _set_details(session, details)
+    return _chart_outputs(session)
 
 
 def apply_list(text: str, session: Session | None) -> tuple:
@@ -150,13 +172,23 @@ def build_app() -> gr.Blocks:
         gr.Markdown(
             "# Chord bar lines\n"
             "Open a chart, then ask Claude to add the bar lines. Claude receives "
-            "the song title, chords, section names and your messages. It does not "
+            "the song details, chords, section names and your messages. It does not "
             "receive the chart's lyrics or its PDF."
         )
         with gr.Row():
             with gr.Column():
                 upload = gr.File(label="Chart (PDF)", file_types=[".pdf"], height=110)
-                title = gr.Textbox(label="Song and artist (helps Claude)")
+                with gr.Group():
+                    with gr.Row():
+                        song = gr.Textbox(label="Song")
+                        artist = gr.Textbox(label="Artist")
+                    with gr.Row():
+                        key = gr.Textbox(label="Key / scale", placeholder="A major")
+                        tempo = gr.Textbox(label="Tempo", placeholder="120")
+                        metre = gr.Textbox(label="Time signature", placeholder="4/4")
+                gr.Markdown(
+                    "Printed at the top of the PDF. Claude fills in the empty ones."
+                )
                 with gr.Row():
                     score = gr.UploadButton(
                         "Upload music score",
@@ -196,25 +228,35 @@ def build_app() -> gr.Blocks:
                     apply = gr.Button("Apply")
 
         chart = [pages, bars, pdf, numbered, text]
+        details = [song, artist, key, tempo, metre]
         # One event at a time: they all change the same session.
         serial = {"concurrency_id": "session", "concurrency_limit": 1}
         score_info = [score, remove, score_status]
         upload.change(
-            open_chart, upload, [session, title, chat, *chart, *score_info], **serial
+            open_chart, upload, [session, *details, chat, *chart, *score_info], **serial
+        )
+        gr.on(
+            [box.input for box in details],
+            apply_details,
+            [session, *details],
+            chart,
+            trigger_mode="always_last",  # keep up with typing
+            show_progress="hidden",
+            **serial,
         )
         score.upload(add_score, [score, session], score_info, **serial)
         remove.click(remove_score, session, score_info, **serial)
         gr.on(
             [message.submit, send.click],
             respond,
-            [message, chat, session, title],
-            [message, chat, *chart],
+            [message, chat, session, *details],
+            [message, chat, *chart, *details],
             **serial,
         )
         suggest.click(
             lambda *args: (yield from respond(SUGGEST, *args)),
-            [chat, session, title],
-            [message, chat, *chart],
+            [chat, session, *details],
+            [message, chat, *chart, *details],
             **serial,
         )
         chat.clear(
