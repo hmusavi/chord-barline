@@ -1,0 +1,113 @@
+import base64
+import io
+
+import pytest
+from music21 import bar, expressions, harmony, meter, note, stream
+from PIL import Image
+from test_chat import chart, fake_client, text  # noqa: F401
+from test_extract import make_pdf
+
+from chord_barlines import app
+from chord_barlines.chat import ChatError, Session
+from chord_barlines.score import FORMATS, ScoreError, describe_notation, load_score
+
+
+def make_score(path, bars, repeat=False, kind="musicxml"):
+    """Write a 4/4 score. Each bar is a list of (beat, chord)."""
+    part = stream.Part()
+    for number, chords in enumerate(bars, start=1):
+        measure = stream.Measure(number=number)
+        if number == 1:
+            measure.append(meter.TimeSignature("4/4"))
+            measure.insert(0, expressions.RehearsalMark("A"))
+        for _ in range(4):
+            sung = note.Note("C4")
+            sung.lyric = "boat"
+            measure.append(sung)
+        for beat, chord in chords:
+            measure.insert(beat - 1, harmony.ChordSymbol(chord))
+        part.append(measure)
+    if repeat:
+        part.getElementsByClass("Measure")[-1].rightBarline = bar.Repeat("end")
+    stream.Score([part]).write(kind, fp=str(path))
+    return path
+
+
+def test_musicxml_gives_bars_and_beats_without_lyrics(tmp_path):
+    path = make_score(tmp_path / "s.musicxml", [[(1, "G"), (3, "B-m")], [], [(1, "C/E")]])
+    description = describe_notation(path)
+    assert "Time signature: 4/4" in description
+    assert "[A]" in description
+    assert "bar 1: G@1 Bbm@3\nbar 2:\nbar 3: C/E@1" in description
+    assert "boat" not in description
+
+
+def test_repeats_are_written_out(tmp_path):
+    path = make_score(tmp_path / "s.musicxml", [[(1, "G")], [(1, "C")]], repeat=True)
+    description = describe_notation(path)
+    assert "bar 3 (printed as 1): G@1\nbar 4 (printed as 2): C@1" in description
+
+
+def test_midi_gives_notes(tmp_path):
+    path = tmp_path / "s.mid"
+    part = stream.Part([meter.TimeSignature("4/4")])
+    for name in ("G3", "C3"):
+        part.append(note.Note(name, quarterLength=4))
+    stream.Score([part]).write("midi", fp=str(path))
+    description = describe_notation(path)
+    assert "no chord symbols" in description
+    assert "bar 1: G@1" in description and "bar 2: C@1" in description
+
+
+def test_pictures_become_small_upright_jpegs_without_metadata(tmp_path):
+    path = tmp_path / "page.jpg"
+    exif = Image.Exif()
+    exif[0x0112] = 6  # turned on its side
+    exif[0x010F] = "MyPhone"
+    Image.new("RGB", (4000, 3000), "white").save(path, exif=exif)
+    score = load_score([path, path])
+    assert score.sends_pages and len(score.content) == 2
+    source = score.content[0]["source"]
+    image = Image.open(io.BytesIO(base64.b64decode(source["data"])))
+    assert image.size == (1875, 2500)
+    assert not image.getexif()
+
+
+@pytest.mark.parametrize("suffix", [*FORMATS, ".mscz", ".gp"])
+def test_unusable_files_are_explained(tmp_path, suffix):
+    path = tmp_path / f"bad{suffix}"
+    path.write_bytes(b"nonsense")
+    with pytest.raises(ScoreError):
+        load_score([path])
+
+
+def test_score_is_sent_once_and_again_after_a_failure(chart, tmp_path):  # noqa: F811
+    client, requests = fake_client(500, text("a"), text("b"), text("c"), text("d"))
+    session = Session(chart, client)
+    session.score = load_score([make_pdf(tmp_path / "s.pdf", [(9, 99, "x")])])
+    with pytest.raises(ChatError):
+        list(session.send("one"))
+    list(session.send("one"))
+    list(session.send("two"))
+    session.score = None
+    list(session.send("three"))
+    session.restart_conversation()
+    list(session.send("four"))
+
+    document, message = requests[1]["messages"][-1]["content"]
+    assert document["type"] == "document"
+    assert "s.pdf" in message["text"] and "<chart>" in message["text"]
+    assert requests[2]["messages"][-1]["content"] == "two"
+    assert "removed the sheet music" in requests[3]["messages"][-1]["content"]
+    assert "sheet music" not in requests[4]["messages"][-1]["content"]
+
+
+def test_app_warns_when_pages_are_sent(chart, tmp_path):  # noqa: F811
+    session = app.open_chart(str(chart))[0]
+    pdf = make_pdf(tmp_path / "s.pdf", [(9, 99, "x")])
+    assert "including any lyrics" in app.add_score([str(pdf)], session)[2]
+    xml = make_score(tmp_path / "s.musicxml", [[(1, "G")]])
+    assert "only its bars" in app.add_score([str(xml)], session)[2]
+    assert session.score.name == "s.musicxml"
+    app.remove_score(session)
+    assert session.score is None

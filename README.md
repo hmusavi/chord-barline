@@ -53,16 +53,18 @@ Restart the app after changing `.env`.
    `-bars` copy, or new bar lines are drawn over the old ones.
 2. **Check "Song and artist"** before your first message. It helps Claude
    recognise the song.
-3. **Choose "Suggest all bar lines".** This can take a minute or more. The
+3. **Add the sheet music, if you have it.** Choose "Upload music score". This
+   is the best way to get the bars right. See [Sheet music](#sheet-music).
+4. **Choose "Suggest all bar lines".** This can take a minute or more. The
    preview shows the bar lines, with an orange number beside each chord.
-4. **Play along and check.** Claude cannot hear the song, so expect mistakes.
+5. **Play along and check.** Claude cannot hear the song, so expect mistakes.
    Its reply names the places it is least sure of.
-5. **Correct mistakes** in either way:
+6. **Correct mistakes** in either way:
    - Tell Claude, using the chord numbers: "chord 7 lasts two bars", or "two
      chords per bar in the verses".
    - Open "Edit the bar list by hand", change the [list](#bar-list) and choose
      "Apply". Claude sees your changes with your next message.
-6. **Download** what you need:
+7. **Download** what you need:
 
 | Button | File | Contents |
 |---|---|---|
@@ -75,6 +77,21 @@ the bar list by hand" and choose "Apply".
 
 The bin icon starts a new conversation and keeps the bar lines. Opening another
 chart replaces the current one.
+
+### Sheet music
+
+The score should be the same arrangement as the chart, preferably with chord
+symbols above the staff. A different key is fine.
+
+| Format | Files | What Claude receives |
+|---|---|---|
+| MusicXML (best) | `.mxl`, `.musicxml`, `.xml` | bars, beats, chords and rehearsal marks |
+| MIDI | `.mid`, `.midi` | bars, beats and notes |
+| PDF | `.pdf`, up to 50 pages | the pages, **including any lyrics** |
+| Photos or scans | `.jpg`, `.png`, `.webp` | the pages, **including any lyrics** |
+
+For photos, select all the pages at once. Export MuseScore and Guitar Pro files
+as MusicXML first. Pages can be misread, so check those results with more care.
 
 ### If something goes wrong
 
@@ -89,7 +106,7 @@ chart replaces the current one.
 
 The Claude API receives the song title, chord names and positions, section
 names, other marks on chord lines, and what you type. It does not receive the
-lyrics or the PDF.
+chart's lyrics or its PDF. For a music score, see [Sheet music](#sheet-music).
 
 ### Bar list
 

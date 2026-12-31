@@ -12,6 +12,7 @@ from pypdf.errors import PyPdfError
 from .chat import ChatError, Session
 from .draw import BarListError
 from .extract import NoTextError
+from .score import FORMATS, ScoreError, load_score
 
 _SCALE = 2  # preview pixels per point
 SUGGEST = "Work out the bar lines for the whole song."
@@ -38,10 +39,11 @@ def _chart_outputs(session: Session) -> tuple:
 
 
 def open_chart(path: str | None) -> tuple:
-    """Values for: session, title, chat, preview, bar list, three downloads."""
+    """Values for: session, title, chat, preview, bar list, three downloads,
+    score button, remove button, score status."""
     no_file = gr.update(value=None, interactive=False)
     if not path:
-        return None, "", [], [], "", no_file, no_file, no_file
+        return None, "", [], [], "", no_file, no_file, no_file, *_score_outputs(None)
     try:
         session = Session(path)
     except (OSError, NoTextError, BarListError) as error:
@@ -53,7 +55,50 @@ def open_chart(path: str | None) -> tuple:
     if session.chart.skipped:
         places = ", ".join(f"p{s.page} line {s.line}" for s in session.chart.skipped)
         gr.Warning(f"Some lines look partly like chords but were skipped: {places}")
-    return session, session.title, [], *_chart_outputs(session)
+    return (
+        session,
+        session.title,
+        [],
+        *_chart_outputs(session),
+        *_score_outputs(session),
+    )
+
+
+def _score_outputs(session: Session | None) -> tuple:
+    """Values for the score button, remove button and score status."""
+    score = session.score if session else None
+    if score is None:
+        status = "Optional: MusicXML (best), MIDI, PDF, or photos of the pages."
+    elif score.sends_pages:
+        status = (
+            f"**{score.name}**: ⚠️ these pages, **including any lyrics on them**, "
+            "are sent to Claude when you send a message."
+        )
+    else:
+        status = f"**{score.name}**: only its bars, beats and chords are sent."
+    return (
+        gr.update(interactive=session is not None),
+        gr.update(visible=score is not None),
+        status,
+    )
+
+
+def add_score(paths: list[str] | None, session: Session | None) -> tuple:
+    """Values for the score button, remove button and score status."""
+    if session is None:
+        raise gr.Error("Open a chart first.")
+    try:
+        session.score = load_score(paths or [])
+    except (OSError, ScoreError) as error:
+        raise gr.Error(f"Cannot use this score: {error}") from error
+    return _score_outputs(session)
+
+
+def remove_score(session: Session | None) -> tuple:
+    """Values for the score button, remove button and score status."""
+    if session:
+        session.score = None
+    return _score_outputs(session)
 
 
 def respond(
@@ -106,12 +151,21 @@ def build_app() -> gr.Blocks:
             "# Chord bar lines\n"
             "Open a chart, then ask Claude to add the bar lines. Claude receives "
             "the song title, chords, section names and your messages. It does not "
-            "receive the lyrics or the PDF."
+            "receive the chart's lyrics or its PDF."
         )
         with gr.Row():
             with gr.Column():
                 upload = gr.File(label="Chart (PDF)", file_types=[".pdf"], height=110)
                 title = gr.Textbox(label="Song and artist (helps Claude)")
+                with gr.Row():
+                    score = gr.UploadButton(
+                        "Upload music score",
+                        file_types=FORMATS,
+                        file_count="multiple",
+                        interactive=False,
+                    )
+                    remove = gr.Button("Remove score", visible=False)
+                score_status = gr.Markdown(_score_outputs(None)[2])
                 chat = gr.Chatbot(label="Claude", height=420, buttons=["copy"])
                 message = gr.Textbox(
                     label="Message",
@@ -144,7 +198,12 @@ def build_app() -> gr.Blocks:
         chart = [pages, bars, pdf, numbered, text]
         # One event at a time: they all change the same session.
         serial = {"concurrency_id": "session", "concurrency_limit": 1}
-        upload.change(open_chart, upload, [session, title, chat, *chart], **serial)
+        score_info = [score, remove, score_status]
+        upload.change(
+            open_chart, upload, [session, title, chat, *chart, *score_info], **serial
+        )
+        score.upload(add_score, [score, session], score_info, **serial)
+        remove.click(remove_score, session, score_info, **serial)
         gr.on(
             [message.submit, send.click],
             respond,
