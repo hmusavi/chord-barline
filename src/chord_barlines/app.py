@@ -17,6 +17,41 @@ from .match import Match, MatchError
 from .score import FORMATS, ScoreError, load_score
 
 _SCALE = 2  # preview pixels per point
+# Ask where to save the file. Firefox and Safari cannot, nor can a page
+# inside another site: there the browser downloads it in its usual way.
+_SAVE_AS = """async (file) => {
+    if (!file) return;
+    const name = file.orig_name || file.path.split(/[\\\\/]/).pop();
+    const download = () => {
+        const link = document.createElement("a");
+        link.href = file.url;
+        link.download = name;
+        link.click();
+    };
+    if (!window.showSaveFilePicker) return download();
+    const types = name.endsWith(".pdf")
+        ? [{ description: "PDF", accept: { "application/pdf": [".pdf"] } }]
+        : [{ description: "Bar list", accept: { "text/plain": [".txt"] } }];
+    let target;
+    try {
+        target = await window.showSaveFilePicker({
+            suggestedName: name, types, id: "charts", startIn: "documents",
+        });
+    } catch (error) {
+        if (error.name !== "AbortError") download();
+        return;
+    }
+    try {
+        const response = await fetch(file.url);
+        if (!response.ok) throw new Error(`error ${response.status}`);
+        const data = await response.blob();
+        const output = await target.createWritable();
+        await output.write(data);
+        await output.close();
+    } catch (error) {
+        alert(`${name} was not saved: ${error.message}`);
+    }
+}"""
 SUGGEST = "Work out the bar lines for the whole song."
 
 
@@ -30,22 +65,29 @@ def preview(session: Session) -> list[Image.Image]:
 
 
 def _chart_outputs(session: Session) -> tuple:
-    """Values for the preview, bar list and three download buttons."""
+    """Values for the preview, bar list and three files to download."""
     return (
         preview(session),
         session.bar_list(),
-        gr.update(value=str(session.output_pdf), interactive=True),
-        gr.update(value=str(session.output_numbered), interactive=True),
-        gr.update(value=str(session.output_list), interactive=True),
+        str(session.output_pdf),
+        str(session.output_numbered),
+        str(session.output_list),
     )
 
 
 def open_chart(path: str | None) -> tuple:
     """Values for: session, five details, chat, preview, bar list, three downloads,
-    score button, remove button, score status, bar lines button."""
-    no_file = gr.update(value=None, interactive=False)
+    score button, remove button, score status, bar lines button,
+    three download buttons."""
     if not path:
-        return None, *astuple(Details()), [], [], "", no_file, no_file, no_file, *_score_outputs(None), _bars_button(None)
+        return (
+            None,
+            *astuple(Details()),
+            *([], [], "", None, None, None),
+            *_score_outputs(None),
+            _bars_button(None),
+            *_download_buttons(False),
+        )
     try:
         session = Session(path)
     except (OSError, NoTextError, BarListError) as error:
@@ -64,7 +106,12 @@ def open_chart(path: str | None) -> tuple:
         *_chart_outputs(session),
         *_score_outputs(session),
         _bars_button(session),
+        *_download_buttons(True),
     )
+
+
+def _download_buttons(enabled: bool) -> list[dict]:
+    return [gr.update(interactive=enabled)] * 3
 
 
 def _bars_button(session: Session | None) -> dict:
@@ -277,16 +324,15 @@ def build_app() -> gr.Blocks:
                     )
                     remove = gr.Button("Remove score", visible=False)
                 score_status = gr.Markdown(_score_outputs(None)[2])
+                suggest = gr.Button(
+                    "Suggest all bar lines with Claude", variant="primary"
+                )
                 chat = gr.Chatbot(label="Claude", height=420, buttons=["copy"])
                 message = gr.Textbox(
                     label="Message",
                     placeholder="For example: chord 7 lasts two bars",
                 )
-                with gr.Row():
-                    suggest = gr.Button(
-                        "Suggest all bar lines with Claude", variant="primary"
-                    )
-                    send = gr.Button("Send")
+                send = gr.Button("Send")
             with gr.Column():
                 pages = gr.Gallery(
                     label="Preview with chord numbers",
@@ -295,11 +341,15 @@ def build_app() -> gr.Blocks:
                     object_fit="contain",
                 )
                 with gr.Row():
-                    pdf = gr.DownloadButton("Download PDF", interactive=False)
-                    numbered = gr.DownloadButton(
-                        "Download numbered PDF", interactive=False
-                    )
-                    text = gr.DownloadButton("Download bar list", interactive=False)
+                    downloads = [
+                        gr.Button(label, interactive=False)
+                        for label in (
+                            "Download PDF",
+                            "Download numbered PDF",
+                            "Download bar list",
+                        )
+                    ]
+                files = [gr.File(visible=False) for _ in downloads]
                 with gr.Accordion("Edit the bar list by hand", open=False):
                     bars = gr.Textbox(
                         label="Bar list",
@@ -309,7 +359,9 @@ def build_app() -> gr.Blocks:
                     )
                     apply = gr.Button("Apply")
 
-        chart = [pages, bars, pdf, numbered, text]
+        chart = [pages, bars, *files]
+        for button, file in zip(downloads, files, strict=True):
+            button.click(None, file, None, js=_SAVE_AS)
         details = [song, artist, key, tempo, metre]
         # One event at a time: they all change the same session.
         serial = {"concurrency_id": "session", "concurrency_limit": 1}
@@ -317,7 +369,7 @@ def build_app() -> gr.Blocks:
         upload.change(
             open_chart,
             upload,
-            [session, *details, chat, *chart, *score_info, suggest],
+            [session, *details, chat, *chart, *score_info, suggest, *downloads],
             **serial,
         )
         gr.on(

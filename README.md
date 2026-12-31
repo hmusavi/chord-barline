@@ -74,7 +74,9 @@ Restart the app after changing `.env`.
      chords per bar in the verses".
    - Open "Edit the bar list by hand", change the [list](#bar-list) and choose
      "Apply". Claude sees your changes with your next message.
-7. **Download** what you need:
+7. **Download** what you need. In Chrome and Edge you choose the folder and name
+   each time. Firefox and Safari use their own download setting; in Firefox, turn
+   on "Always ask you where to save files".
 
 | Button | File | Contents |
 |---|---|---|
