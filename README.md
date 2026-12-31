@@ -161,6 +161,13 @@ A chord whose number is left out shares a bar with the chord before it. Here,
 chord 2 is in the same bar as chord 1. Use the `+` form where no chord starts
 the bar, or to close the end of a line. There are 72 points in an inch.
 
+### Page breaks
+
+If a page ends with a line of chords and their lyric starts the next page, the
+chords are moved to that page, together with a section heading just above them.
+The page is made slightly taller if there is no room. The original PDF is never
+changed.
+
 ## Command line
 
 ```

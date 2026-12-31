@@ -19,8 +19,9 @@ from .draw import (
     parse_bar_list,
     place_bars,
 )
-from .extract import extract_chords
+from .extract import Extraction, extract_chords
 from .match import Match, match_bars
+from .reflow import keep_together
 from .score import Score
 
 MODEL = "claude-opus-5-6"
@@ -132,7 +133,10 @@ class Session:
 
     def __init__(self, pdf_path: str | Path, client: anthropic.Anthropic | None = None):
         self.pdf_path = Path(pdf_path)
-        self.chart = extract_chords(self.pdf_path)
+        self._folder = tempfile.TemporaryDirectory(prefix="chord-barlines-")
+        folder = Path(self._folder.name)
+        # The chart to draw on: a copy if chords had to move to their lyrics.
+        self._source, self.chart = _open_chart(self.pdf_path, folder)
         self.details = details_from_name(self.pdf_path.stem)
         self.bars: list[Entry] = []  # bar lines and tempo changes
         self._client = client
@@ -142,8 +146,6 @@ class Session:
         self.score: Score | None = None
         self._details_from_score = Details()
         self._score_known_to_claude: Score | None = None
-        self._folder = tempfile.TemporaryDirectory(prefix="chord-barlines-")
-        folder = Path(self._folder.name)
         self.output_pdf = folder / f"{self.pdf_path.stem}-bars.pdf"
         self.output_numbered = folder / f"{self.pdf_path.stem}-numbered.pdf"
         self.output_list = folder / f"{self.pdf_path.stem}-bars.txt"
@@ -155,7 +157,7 @@ class Session:
         """Redraw the chart, and keep the changes only if that succeeds."""
         unique = {bar.key: bar for bar in bars}
         bars = [unique[key] for key in sorted(unique)]
-        draw_bars(self.pdf_path, self.output_pdf, bars, self.chart, details)
+        draw_bars(self._source, self.output_pdf, bars, self.chart, details)
         number_chords(self.output_pdf, self.output_numbered, self.chart)
         self.bars = bars
         self.details = details
@@ -353,6 +355,13 @@ class Session:
             return {**result, "content": content or "No change."}
         except (BarListError, DetailsError) as error:
             return {**result, "content": f"Nothing changed: {error}", "is_error": True}
+
+
+def _open_chart(pdf_path: Path, folder: Path) -> tuple[Path, Extraction]:
+    chart = extract_chords(pdf_path)
+    copy = folder / "chart.pdf"
+    moved = keep_together(pdf_path, copy, chart)
+    return (pdf_path if moved is chart else copy), moved
 
 
 def details_from_name(name: str) -> Details:

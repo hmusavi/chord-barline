@@ -3,6 +3,7 @@
 import argparse
 import json
 import sys
+import tempfile
 from dataclasses import asdict
 from itertools import groupby
 from pathlib import Path
@@ -20,6 +21,7 @@ from .draw import (
     parse_bar_list,
 )
 from .extract import Extraction, NoTextError, extract_chords
+from .reflow import keep_together
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -63,10 +65,12 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         result = extract_chords(args.pdf)
-        if args.command == "draw":
-            return _draw(args, result)
-        if args.command == "number":
-            return _number(args, result)
+        if args.command in ("draw", "number"):
+            write = _draw if args.command == "draw" else _number
+            with tempfile.TemporaryDirectory(prefix="chord-barlines-") as folder:
+                copy = Path(folder) / "chart.pdf"
+                moved = keep_together(args.pdf, copy, result)
+                return write(args, args.pdf if moved is result else copy, moved)
     except UnicodeDecodeError:
         print(f"error: {args.bars} is not a UTF-8 text file", file=sys.stderr)
         return 1
@@ -101,18 +105,25 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _number(args: argparse.Namespace, chart: Extraction) -> int:
+def _check_output(chart: Path, output: Path) -> None:
+    if output.resolve() == chart.resolve():
+        raise BarListError("the output must not be the original chart")
+
+
+def _number(args: argparse.Namespace, source: Path, chart: Extraction) -> int:
     output = args.output or args.pdf.with_name(f"{args.pdf.stem}-numbered.pdf")
-    number_chords(args.pdf, output, chart)
+    _check_output(args.pdf, output)
+    number_chords(source, output, chart)
     print(f"wrote {output} ({len(chart.chords)} chords)")
     return 0
 
 
-def _draw(args: argparse.Namespace, chart: Extraction) -> int:
+def _draw(args: argparse.Namespace, source: Path, chart: Extraction) -> int:
     bars = parse_bar_list(args.bars.read_text(encoding="utf-8-sig"))
     output = args.output or args.pdf.with_name(f"{args.pdf.stem}-bars.pdf")
     details = Details(args.song, args.artist, args.key, args.tempo, args.time)
-    draw_bars(args.pdf, output, bars, chart, details)
+    _check_output(args.pdf, output)
+    draw_bars(source, output, bars, chart, details)
     print(f"wrote {output} ({sum(isinstance(bar, Bar) for bar in bars)} bar lines)")
     return 0
 
