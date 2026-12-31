@@ -85,6 +85,8 @@ class Extraction:
     marks: list[Mark]
     content_start: tuple[float, float]  # left and top of what is on page 1
     heading: str  # text above the first chord line of page 1
+    # (page, left, top, right, bottom) of each word, to find free space
+    occupied: list[tuple[int, float, float, float, float]]
 
 
 def _content_start(page) -> tuple[float, float]:
@@ -132,11 +134,17 @@ def extract_chords(pdf_path: str | Path) -> Extraction:
     found_text = False
     content_start = (0.0, 0.0)
     heading: list[str] = []
+    occupied: list[tuple[int, float, float, float, float]] = []
 
     with pdfplumber.open(pdf_path) as pdf:
         for page_no, page in enumerate(pdf.pages, start=1):
             page_sizes.append((float(page.width), float(page.height)))
-            lines = _group_lines(page.extract_words())
+            words = page.extract_words()
+            occupied += [
+                (page_no, *(round(word[side], 2) for side in ("x0", "top", "x1", "bottom")))
+                for word in words
+            ]
+            lines = _group_lines(words)
             if page_no == 1:
                 content_start = _content_start(page)
             found_text = found_text or bool(lines)
@@ -184,5 +192,5 @@ def extract_chords(pdf_path: str | Path) -> Extraction:
     if not found_text:
         raise NoTextError("no selectable text found; the PDF may be a scan")
     return Extraction(
-        page_sizes, chords, skipped, marks, content_start, "\n".join(heading)
+        page_sizes, chords, skipped, marks, content_start, "\n".join(heading), occupied
     )

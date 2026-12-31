@@ -6,6 +6,7 @@ from test_extract import make_pdf
 from test_score import make_score
 
 from chord_barlines import app
+from chord_barlines.draw import TempoMark
 from chord_barlines.extract import extract_chords
 from chord_barlines.match import MatchError, _parse, match_bars
 from chord_barlines.score import ScoreBar, load_score
@@ -21,10 +22,10 @@ def bars(*chords):
 
 @pytest.fixture
 def match(tmp_path):
-    def run(lines, *score):
+    def run(lines, *score, tempos=()):
         words = [(50, 100 + 30 * i, line) for i, line in enumerate(lines)]
         chart = extract_chords(make_pdf(tmp_path / "c.pdf", words))
-        return match_bars(chart, bars(*score))
+        return match_bars(chart, bars(*score), tempos)
 
     return run
 
@@ -111,3 +112,26 @@ def test_app_uses_the_score_and_not_claude(tmp_path):
     with pytest.raises(gr.Error, match="Only Claude can read"):
         list(app.add_bars([], session, *details))
     assert len(requests) == 1
+
+
+def test_tempo_changes_are_marked_where_they_start(match):
+    score = ["G", "D", "Em", "C"]
+    lines = ["G    D", "Em    C"]
+    assert match(lines, *score, tempos=((0, 80),)).tempos == []
+    result = match(lines, *score, tempos=((0, 80), (2, 120)))
+    assert result.tempos == [TempoMark(1, 80), TempoMark(3, 120)]
+
+
+@pytest.mark.parametrize(
+    "marks, expected, shown",
+    [
+        ({1: 80, 5: 120}, ((0, 80), (4, 120)), "80\u2013120"),
+        ({1: 80, 4: 50, 5: 80}, ((0, 80),), "80"),  # slows down for one bar
+        ({1: 80, 5: 82}, ((0, 80),), "80"),
+    ],
+)
+def test_only_lasting_tempos_count(tmp_path, marks, expected, shown):
+    path = make_score(tmp_path / "s.musicxml", [[(1, "G")]] * 8, tempos=marks)
+    score = load_score([path])
+    assert score.tempos == expected
+    assert score.details.tempo == shown

@@ -11,6 +11,7 @@ from pdfplumber.utils.exceptions import PdfminerException
 from pypdf.errors import PyPdfError
 
 from .draw import (
+    Bar,
     BarListError,
     Details,
     DetailsError,
@@ -112,7 +113,7 @@ def _draw(args: argparse.Namespace, chart: Extraction) -> int:
     output = args.output or args.pdf.with_name(f"{args.pdf.stem}-bars.pdf")
     details = Details(args.song, args.artist, args.key, args.tempo, args.time)
     draw_bars(args.pdf, output, bars, chart, details)
-    print(f"wrote {output} ({len(bars)} bar lines)")
+    print(f"wrote {output} ({sum(isinstance(bar, Bar) for bar in bars)} bar lines)")
     return 0
 
 

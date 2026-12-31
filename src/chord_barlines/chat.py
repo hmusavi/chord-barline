@@ -9,10 +9,11 @@ from pathlib import Path
 import anthropic
 
 from .draw import (
-    Bar,
     BarListError,
     Details,
     DetailsError,
+    Entry,
+    TempoMark,
     draw_bars,
     number_chords,
     parse_bar_list,
@@ -39,6 +40,8 @@ Bar list entries:
 - "5" is a bar line just before chord 5.
 - "5+40" is a bar line 40 points right of chord 5's left edge. Use it when no \
 chord starts the bar (a chord held for several bars) or to close the song.
+- "5=120" prints a new tempo at chord 5, in the beat of the tempo at the top. \
+Use it only for lasting tempo changes that the sheet music or the user gives.
 A bar line at the end of one chord line and another at the start of the next \
 would be the same bar line drawn twice, so normally draw only the second.
 
@@ -86,7 +89,7 @@ _STRINGS = {"type": "array", "items": {"type": "string"}}
 EDIT_BARS = {
     "name": "edit_bars",
     "description": (
-        'Add and remove bar lines. Entries look like "5" or "5+40". To move a '
+        'Add and remove bar lines. Entries look like "5" or "5+40", or "5=120" for a new tempo. To move a '
         "bar line, remove the old entry and add the new one in the same call. "
         "If any entry is invalid, nothing changes. Returns the edited chord "
         "lines with their bar lines shown as |."
@@ -131,7 +134,7 @@ class Session:
         self.pdf_path = Path(pdf_path)
         self.chart = extract_chords(self.pdf_path)
         self.details = details_from_name(self.pdf_path.stem)
-        self.bars: list[Bar] = []
+        self.bars: list[Entry] = []  # bar lines and tempo changes
         self._client = client
         self._messages: list[dict] = []
         self._list_known_to_claude = ""
@@ -148,10 +151,10 @@ class Session:
 
     # The bar list
 
-    def _update(self, bars: list[Bar], details: Details) -> None:
+    def _update(self, bars: list[Entry], details: Details) -> None:
         """Redraw the chart, and keep the changes only if that succeeds."""
-        unique = {(bar.chord, bar.offset): bar for bar in bars}
-        bars = [unique[key] for key in sorted(unique, key=lambda k: (k[0], k[1] or 0))]
+        unique = {bar.key: bar for bar in bars}
+        bars = [unique[key] for key in sorted(unique)]
         draw_bars(self.pdf_path, self.output_pdf, bars, self.chart, details)
         number_chords(self.output_pdf, self.output_numbered, self.chart)
         self.bars = bars
@@ -172,7 +175,7 @@ class Session:
         rows = defaultdict(list)
         for bar in self.bars:
             chord = self.chart.chords[bar.chord - 1]
-            rows[chord.page, chord.line].append(_entry(bar))
+            rows[chord.page, chord.line].append(str(bar))
         return "\n".join(" ".join(row) for row in rows.values())
 
     def use_score(self, score: Score | None) -> None:
@@ -194,19 +197,19 @@ class Session:
 
     def bars_from_score(self) -> Match:
         """Replace all bars with those of the score, without using Claude."""
-        match = match_bars(self.chart, self.score.bars)
-        self._update(match.bars, self.details)
+        match = match_bars(self.chart, self.score.bars, self.score.tempos)
+        self._update([*match.bars, *match.tempos], self.details)
         return match
 
     def edit_bars(self, add: list[str], remove: list[str]) -> str:
         added = parse_bar_list("\n".join(add)) if add else []
         removed = parse_bar_list("\n".join(remove)) if remove else []
-        bars = {(bar.chord, bar.offset): bar for bar in self.bars}
+        bars = {bar.key: bar for bar in self.bars}
         for bar in removed:
-            if bars.pop((bar.chord, bar.offset), None) is None:
-                raise BarListError(f"there is no bar line {_entry(bar)} to remove")
+            if bars.pop(bar.key, None) is None:
+                raise BarListError(f"there is no entry {bar} to remove")
         for bar in added:
-            bars[bar.chord, bar.offset] = bar
+            bars[bar.key] = bar
         self._update(list(bars.values()), self.details)
 
         chords = self.chart.chords
@@ -220,7 +223,13 @@ class Session:
         chords = [c for c in self.chart.chords if (c.page, c.line) == (page, line)]
         numbers = {c.number for c in chords}
         bars = [bar for bar in self.bars if bar.chord in numbers]
-        items = [(c.x0, f"{c.number}:{c.name}") for c in chords]
+        tempos = {bar.chord: bar for bar in bars if isinstance(bar, TempoMark)}
+        items = [
+            (c.x0, f"{c.number}:{c.name}")
+            if c.number not in tempos
+            else (c.x0, f"[tempo {tempos[c.number].speed}] {c.number}:{c.name}")
+            for c in chords
+        ]
         items += [(spot.x, "|") for spot in place_bars(bars, self.chart)]
         return f"p{page} line {line}: " + " ".join(text for _, text in sorted(items))
 
@@ -359,10 +368,6 @@ def _describe_details(details: Details) -> str:
     return "\n".join(
         f"{name}: {value or '(empty)'}" for name, value in asdict(details).items()
     )
-
-
-def _entry(bar: Bar) -> str:
-    return f"{bar.chord}" if bar.offset is None else f"{bar.chord}+{bar.offset:g}"
 
 
 def _explain(error: BaseException) -> str | None:

@@ -16,7 +16,7 @@ def describe_notation(path):
     return read_notation(path)[0]
 
 
-def make_score(path, bars, repeat=False, kind="musicxml", marks=()):
+def make_score(path, bars, repeat=False, kind="musicxml", marks=(), tempos=None):
     """Write a 4/4 score. Each bar is a list of (beat, chord)."""
     part = stream.Part()
     for number, chords in enumerate(bars, start=1):
@@ -26,6 +26,8 @@ def make_score(path, bars, repeat=False, kind="musicxml", marks=()):
             measure.insert(0, expressions.RehearsalMark("A"))
             for mark in marks:
                 measure.insert(0, mark)
+        if tempos and number in tempos:
+            measure.insert(0, tempo.MetronomeMark(number=tempos[number]))
         for _ in range(4):
             sung = note.Note("C4")
             sung.lyric = "boat"

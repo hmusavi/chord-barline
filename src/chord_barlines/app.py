@@ -159,6 +159,9 @@ def _match_report(match: Match, before: str) -> str:
         rows.append(
             "The score is in another key than the chart, so check the key above."
         )
+    if match.tempos:
+        changes = ", ".join(f"{m.speed} at chord {m.chord}" for m in match.tempos)
+        rows.append(f"Tempo changes marked: {changes}.")
     if match.unmatched:
         numbers = ", ".join(map(str, match.unmatched))
         rows.append(f"Not found in the score, so check around these chords: {numbers}.")
@@ -300,7 +303,8 @@ def build_app() -> gr.Blocks:
                 with gr.Accordion("Edit the bar list by hand", open=False):
                     bars = gr.Textbox(
                         label="Bar list",
-                        info="5 = before chord 5. 5+40 = 40 points right of its start.",
+                        info="5 = before chord 5. 5+40 = 40 points right of its start. "
+                        "5=120 = tempo 120 from chord 5.",
                         lines=8,
                     )
                     apply = gr.Button("Apply")

@@ -195,6 +195,16 @@ def test_app_shows_reply_and_new_chart(chart):
     assert "rate limit" in failed[1][-1]["content"]
 
 
+def test_tempo_changes_live_in_the_bar_list(chart):
+    session = Session(chart)
+    session.set_bar_list("1 3=96 3 3+20")
+    assert session.bar_list() == "1 3=96 3 3+20"
+    assert "| 1:G" in session.edit_bars(["3=120"], ["3+20"])
+    assert session.bar_list() == "1 3=120 3"
+    session.edit_bars([], ["3=120"])
+    assert session.bar_list() == "1 3"
+
+
 def test_claude_fills_in_empty_details(chart):
     values = {"song": "", "artist": "", "key": "G major", "tempo": "96"}
     tool_input = {**values, "time_signature": "4/4"}

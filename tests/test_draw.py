@@ -175,6 +175,30 @@ def test_tempo_is_printed_with_its_beat(chart, tempo, printed):
     assert lines[0]["text"].startswith("Tempo:")
 
 
+def test_tempo_changes_are_printed_in_free_space(chart):
+    assert run(chart, "1 1=80 3=120 4=96", "--tempo", "half = 80-120") == 0
+    with pdfplumber.open(chart.with_name("chart-bars.pdf")) as pdf:
+        signs = [
+            [w for w in page.extract_words(extra_attrs=["fontname"]) if "Bold" in w["fontname"]]
+            for page in pdf.pages
+        ]
+        texts = [" ".join(w["text"] for w in words) for words in signs]
+        first_page = pdf.pages[0].extract_words()
+    assert texts == ["= 80 = 120", "= 96"]
+    others = [w for w in first_page if w["text"] not in ("=", "80", "120")]
+    for sign in signs[0]:
+        for word in others:
+            assert (
+                sign["x1"] <= word["x0"] or word["x1"] <= sign["x0"]
+                or sign["bottom"] <= word["top"] + 2 or word["bottom"] <= sign["top"] + 2
+            )
+
+
+def test_tempo_for_a_missing_chord_is_an_error(chart, capsys):
+    assert run(chart, "9=120") == 1
+    assert "there is no chord 9" in capsys.readouterr().err
+
+
 def test_page_grows_when_the_top_margin_is_too_small(tmp_path):
     chart = make_pdf(tmp_path / "chart.pdf", [(50, 20, "G    D")])
     height, lines, bar = details_page(chart, "--song", "Boat", "--key", "G")

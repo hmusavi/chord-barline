@@ -119,6 +119,12 @@ values, such as `96–120`. The PDF prints it with its beat, as in ♩ = 96–12
 number alone counts quarter notes. For another beat, type `dotted quarter = 60`;
 `half` and `eighth` work too. Words such as `Slowly` are printed as they are.
 
+"Add bar lines from the score" also prints each new tempo above or beside the
+chord where it starts. Only tempos that last at least two bars count, so slowing down briefly
+or playing freely is not marked. To mark tempos yourself, add entries such as
+`36=138` to the [bar list](#bar-list), or ask Claude. They use the beat of the
+tempo at the top.
+
 For photos, select all the pages at once. Export MuseScore and Guitar Pro files
 as MusicXML first. Pages can be misread, so check those results with more care.
 
@@ -146,6 +152,7 @@ A text file of chord numbers separated by spaces, commas or new lines:
 # verse
 1 3 4      # a bar line just before chords 1, 3 and 4
 4+60       # a bar line 60 points right of the start of chord 4
+3=120      # a new tempo from chord 3 on, printed as ♩ = 120
 ```
 
 A chord whose number is left out shares a bar with the chord before it. Here,

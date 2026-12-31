@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass
 from functools import lru_cache
 
-from .draw import Bar
+from .draw import Bar, TempoMark
 from .extract import Chord, Extraction
 from .score import ScoreBar
 
@@ -24,6 +24,7 @@ _EXTRA = 0.7  # a chart chord that is not in the score
 _SKIP = 0.3  # a score chord that is not in the chart
 _MAX_SKIP = 6  # score chords skipped in one place
 _JUMP_LINE = 1.2  # continue elsewhere in the score, at the start of a line
+_JUMP_LINE_NOTES = 2.5  # the same if the chords are guessed from notes
 _JUMP = 4.0  # the same in the middle of a line
 _EARLY_END = 0.6  # the chart ends where the score does not
 _TRANSPOSED = 0.03  # per chart chord, if the keys differ
@@ -40,6 +41,7 @@ class MatchError(ValueError):
 @dataclass(frozen=True)
 class Match:
     bars: list[Bar]
+    tempos: list[TempoMark]  # empty if the tempo never changes
     unmatched: list[int]  # numbers of the chart chords not found in the score
     jumps: list[int]  # numbers of the chords where the match changes place
     transposed: int  # semitones from the chart up to the score, 0 to 11
@@ -51,8 +53,15 @@ class _Event:
     time: float  # in bars from the start of the score
 
 
-def match_bars(chart: Extraction, score_bars: tuple[ScoreBar, ...]) -> Match:
-    """Bar lines for the whole chart, taken from the score."""
+def match_bars(
+    chart: Extraction,
+    score_bars: tuple[ScoreBar, ...],
+    tempos: tuple[tuple[float, int], ...] = (),
+) -> Match:
+    """Bar lines and tempo changes for the whole chart, taken from the score.
+
+    tempos are (time in bars from the start, speed).
+    """
     if _is_melody(score_bars):
         raise MatchError(
             "it has no chord symbols and only one note at a time, so the chords "
@@ -62,8 +71,13 @@ def match_bars(chart: Extraction, score_bars: tuple[ScoreBar, ...]) -> Match:
     chords = [_parse(chord.name) for chord in chart.chords]
     if not events or not any(chords):
         raise MatchError("no chords were found in the score")
+    has_symbols = any(bar.chords for bar in score_bars)
+    jump_line = _JUMP_LINE if has_symbols else _JUMP_LINE_NOTES
     shift, path = min(
-        ((shift, _align(chart.chords, chords, events, shift)) for shift in range(12)),
+        (
+            (shift, _align(chart.chords, chords, events, shift, jump_line))
+            for shift in range(12)
+        ),
         key=lambda item: item[1][0] + bool(item[0]) * _TRANSPOSED * len(chords),
     )
     places = path[1]
@@ -76,7 +90,8 @@ def match_bars(chart: Extraction, score_bars: tuple[ScoreBar, ...]) -> Match:
     bars, jumps = _bar_lines(chart, events, places, len(score_bars))
     unmatched = [i + 1 for i, place in enumerate(places) if place is None]
     bars = [bar for bar in bars if not _already_printed(chart, bar)]
-    return Match(bars, unmatched, jumps, shift)
+    marks = _tempo_marks(events, places, tempos)
+    return Match(bars, marks, unmatched, jumps, shift)
 
 
 # Reading chords
@@ -185,7 +200,11 @@ def _likeliest(notes) -> tuple[float, str]:
 
 
 def _align(
-    places: list[Chord], chords: list, events: list[_Event], shift: int
+    places: list[Chord],
+    chords: list,
+    events: list[_Event],
+    shift: int,
+    jump_line: float,
 ) -> tuple[float, list[int | None]]:
     """The lowest total cost, and the event matched to each chart chord."""
     count = len(events)
@@ -207,7 +226,7 @@ def _align(
             places[i - 1].line,
         )
         nearest = min(range(count), key=costs.__getitem__)
-        jump = costs[nearest] + (_JUMP_LINE if new_line else _JUMP)
+        jump = costs[nearest] + (jump_line if new_line else _JUMP)
         row, steps = [], []
         for j in range(count):
             best, step = costs[j] + _EXTRA, (j, False)
@@ -280,6 +299,26 @@ def _bar_lines(
         held = len(starts) - min(len(starts), len(between))
         bars += _held_bars(chart, last, held)
     return bars + _closing_bar(chart, bars), jumps
+
+
+def _tempo_marks(
+    events: list[_Event],
+    places: list[int | None],
+    tempos: tuple[tuple[float, int], ...],
+) -> list[TempoMark]:
+    """A mark at each chord that is played at another tempo than the last one."""
+    if len({speed for _, speed in tempos}) < 2:
+        return []
+    marks, current = [], None
+    for i, place in enumerate(places):
+        if place is None:
+            continue
+        time = events[place].time + 1e-6
+        speed = next((s for start, s in reversed(tempos) if start <= time), None)
+        if speed not in (None, current):
+            marks.append(TempoMark(i + 1, speed))
+            current = speed
+    return marks
 
 
 def _already_printed(chart: Extraction, bar: Bar) -> bool:

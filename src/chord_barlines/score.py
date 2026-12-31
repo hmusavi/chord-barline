@@ -25,6 +25,8 @@ FORMATS = sorted(NOTATION | PICTURES | {".pdf"})
 _MAX_PDF_PAGES = 50
 _MAX_BYTES = 20_000_000  # all pages together; the API accepts 32 MB once encoded
 _MAX_PICTURE_SIDE = 2500  # pixels
+_STEADY = 2  # bars a tempo must last to count; slowing down briefly does not
+_SAME_TEMPO = 0.05  # smaller changes are ignored
 
 
 class ScoreError(ValueError):
@@ -48,6 +50,7 @@ class Score:
     sends_pages: bool  # whether the pages themselves are sent, lyrics included
     details: Details = Details()  # key, tempo and time signature, where known
     bars: tuple[ScoreBar, ...] = ()  # empty if only Claude can read the score
+    tempos: tuple[tuple[float, int], ...] = ()  # (time in bars, speed) of changes
 
 
 def load_score(paths: list[str | Path]) -> Score:
@@ -56,10 +59,12 @@ def load_score(paths: list[str | Path]) -> Score:
     if not files:
         raise ScoreError("no file was chosen")
     content, size, details, bars = [], 0, Details(), []
+    tempos = []
     for file in files:
         suffix = file.suffix.lower()
         if suffix in NOTATION:
-            text, found, read = read_notation(file)
+            text, found, read, changes = read_notation(file)
+            tempos += [(len(bars) + time, speed) for time, speed in changes]
             bars += read
             if details == Details():
                 details = found
@@ -86,6 +91,7 @@ def load_score(paths: list[str | Path]) -> Score:
         sends_pages=sends_pages,
         details=details,
         bars=() if sends_pages else tuple(bars),
+        tempos=() if sends_pages else tuple(tempos),
     )
 
 
@@ -126,8 +132,10 @@ def _read_picture(path: Path) -> bytes:
     return output.getvalue()
 
 
-def read_notation(path: Path) -> tuple[str, Details, list[ScoreBar]]:
-    """A description for Claude, the key, tempo and metre, and the bars.
+def read_notation(
+    path: Path,
+) -> tuple[str, Details, list[ScoreBar], list[tuple[float, int]]]:
+    """A description for Claude, the details, the bars and the tempo changes.
 
     The description and bars give the harmony in playing order.
 
@@ -142,8 +150,7 @@ def read_notation(path: Path) -> tuple[str, Details, list[ScoreBar]]:
             if not isinstance(score, stream.Score):
                 raise ScoreError(f"{path.name} does not contain a single score")
             details = _details(score)
-            text, bars = _describe(score, details)
-            return text, details, bars
+            return _describe(score, details)
     except ScoreError:
         raise
     except Exception as error:  # music21 raises many unrelated types
@@ -190,28 +197,70 @@ def _tempo(score) -> str:
 
     marks = list(score.recurse().getElementsByClass("MetronomeMark"))
     printed = [m for m in marks if m.text or (m.number and not m.numberImplicit)]
-    numbered = [m for m in printed if m.number and not m.numberImplicit]
-    if numbered and printed[0] is numbered[0]:
-        return _tempo_range(numbered)
-    if printed:
+    if printed and (not printed[0].number or printed[0].numberImplicit):
         return printed[0].text
-    for text in score.recurse().getElementsByClass("TextExpression"):
-        words = (text.content or "").lower().split()
-        if words and words[0].strip(".,") in defaultTempoValues:
-            return text.content.strip()
-    # Set for playback but not printed.
-    speeds = [round(m.numberSounding) for m in marks if m.numberSounding]
-    return _span(speeds) if speeds else ""
+    if not printed:
+        for text in score.recurse().getElementsByClass("TextExpression"):
+            words = (text.content or "").lower().split()
+            if words and words[0].strip(".,") in defaultTempoValues:
+                return text.content.strip()
+    numbered = _numbered(score)
+    if not numbered:
+        return ""
+    steady = _steady_tempos(score, numbered) or _speeds(numbered)
+    unit = numbered[0][1].referent.fullName.lower()
+    speeds = _span([speed for _, speed in steady])
+    return speeds if unit == "quarter" else f"{unit} = {speeds}"
 
 
-def _tempo_range(marks) -> str:
-    """Slowest to fastest, all counted in the first mark's beat."""
-    beat = marks[0].referent
-    speeds = [
-        round(m.number * m.referent.quarterLength / beat.quarterLength) for m in marks
-    ]
-    unit = beat.fullName.lower()
-    return _span(speeds) if unit == "quarter" else f"{unit} = {_span(speeds)}"
+def _numbered(score) -> list[tuple[float, object]]:
+    """(time in bars, mark) of each tempo with a number, in playing order.
+
+    Tempos set for playback but not printed count only if there are no others.
+    """
+    printed, hidden = {}, {}
+    for part in score.parts:
+        for index, bar in enumerate(part.getElementsByClass("Measure")):
+            length = float(bar.barDuration.quarterLength) or 4
+            for mark in bar.recurse().getElementsByClass("MetronomeMark"):
+                time = index + float(mark.getOffsetInHierarchy(bar)) / length
+                if mark.number and not mark.numberImplicit:
+                    printed.setdefault(time, mark)
+                elif mark.numberSounding:
+                    hidden.setdefault(time, mark)
+    return sorted((printed or hidden).items(), key=lambda item: item[0])
+
+
+def _speeds(numbered) -> list[tuple[float, int]]:
+    """(time in bars, speed), all counted in the first mark's beat."""
+    speeds = []
+    for time, mark in numbered:
+        speed, beat = mark.numberSounding, 1
+        if mark.number and not mark.numberImplicit:
+            speed, beat = mark.number, mark.referent.quarterLength
+        speeds.append((time, float(speed * beat)))
+    first = numbered[0][1]
+    beat = float(first.referent.quarterLength) if not first.numberImplicit else 1
+    return [(time, round(speed / beat)) for time, speed in speeds]
+
+
+def _steady_tempos(score, numbered) -> list[tuple[float, int]]:
+    """The tempos that last, without those only used to slow down or play freely."""
+    if not numbered:
+        return []
+    end = max(len(part.getElementsByClass("Measure")) for part in score.parts)
+    speeds = _merge(_speeds(numbered), 0)
+    ends = [time for time, _ in speeds[1:]] + [end]
+    steady = [s for s, until in zip(speeds, ends) if until - s[0] >= _STEADY]
+    return _merge(steady, _SAME_TEMPO)
+
+
+def _merge(speeds: list[tuple[float, int]], tolerance: float) -> list[tuple[float, int]]:
+    merged = []
+    for time, speed in speeds:
+        if not merged or abs(speed - merged[-1][1]) > tolerance * merged[-1][1]:
+            merged.append((time, speed))
+    return merged
 
 
 def _span(speeds: list[int]) -> str:
@@ -219,7 +268,7 @@ def _span(speeds: list[int]) -> str:
     return f"{low}" if low == high else f"{low}\u2013{high}"
 
 
-def _describe(score, details: Details) -> tuple[str, list[ScoreBar]]:
+def _describe(score, details: Details) -> tuple:
     from music21 import repeat
 
     rows = []
@@ -281,7 +330,11 @@ def _describe(score, details: Details) -> tuple[str, list[ScoreBar]]:
             text = _notes_by_beat(bar)
             found.append(ScoreBar(beats, (), tuple(_notes(bar))))
         rows.append(f"{label}: {text}".rstrip())
-    return "\n".join(rows), found
+    tempos = _steady_tempos(score, _numbered(score))
+    if len(tempos) > 1:
+        changes = ", ".join(f"{speed} from bar {int(t) + 1}" for t, speed in tempos)
+        rows.append(f"Lasting tempos: {changes}")
+    return "\n".join(rows), details, found, tempos
 
 
 def _beat(element) -> float:

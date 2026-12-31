@@ -12,13 +12,14 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from .extract import Extraction
 
-_ENTRY = re.compile(r"(\d+)(?:\+(\d+(?:\.\d+)?))?", re.ASCII)
+_ENTRY = re.compile(r"(\d+)(?:\+(\d+(?:\.\d+)?)|=(\d{1,3}))?", re.ASCII)
 _GAP = 3  # points between a bar line and the chord after it
 _LINE_WIDTH = 1  # points
 _NUMBER_SIZE = 6  # points
 _NUMBER_COLOUR = "0.76 0.25 0.05"  # orange, as red, green and blue
 _TITLE_SIZE = 13  # points
 _DETAILS_SIZE = 9.5  # points
+_TEMPO_SIZE = 8  # points, for tempo changes within the chart
 _PAGE_MARGIN = 18  # points kept free above the details
 
 _TEMPO = re.compile(
@@ -125,6 +126,33 @@ class Bar:
     offset: float | None = None  # points right of the chord's left edge
     source_line: int = 0  # line in the list file, for error messages
 
+    @property
+    def key(self) -> tuple:
+        """Entries with the same key replace each other. Sorts in chart order."""
+        return self.chord, self.offset is not None, self.offset or 0
+
+    def __str__(self) -> str:
+        return f"{self.chord}" if self.offset is None else f"{self.chord}+{self.offset:g}"
+
+
+@dataclass(frozen=True)
+class TempoMark:
+    """A bar-list entry for a new tempo, in the beat of the tempo at the top."""
+
+    chord: int  # the first chord at this tempo
+    speed: int
+    source_line: int = 0
+
+    @property
+    def key(self) -> tuple:
+        return self.chord, -1, 0
+
+    def __str__(self) -> str:
+        return f"{self.chord}={self.speed}"
+
+
+Entry = Bar | TempoMark
+
 
 @dataclass(frozen=True)
 class BarLine:
@@ -136,11 +164,12 @@ class BarLine:
     bottom: float
 
 
-def parse_bar_list(text: str) -> list[Bar]:
+def parse_bar_list(text: str) -> list[Entry]:
     """Parse entries separated by spaces, commas or newlines.
 
     "5" is a bar line just before chord 5; "5+40" is one 40 points to the
-    right of chord 5's left edge. "#" starts a comment.
+    right of chord 5's left edge. "5=120" is a new tempo from chord 5 on.
+    "#" starts a comment.
     """
     bars = []
     for line_no, line in enumerate(text.splitlines(), start=1):
@@ -149,8 +178,11 @@ def parse_bar_list(text: str) -> list[Bar]:
             if not match:
                 raise BarListError(
                     f'line {line_no}: "{entry}" is not a chord number '
-                    'such as "5" or "5+40"'
+                    'such as "5" or "5+40", or a tempo such as "5=120"'
                 )
+            if match[3]:
+                bars.append(TempoMark(int(match[1]), int(match[3]), line_no))
+                continue
             offset = float(match[2]) if match[2] else None
             bars.append(Bar(int(match[1]), offset, line_no))
     if not bars:
@@ -158,8 +190,11 @@ def parse_bar_list(text: str) -> list[Bar]:
     return bars
 
 
-def place_bars(bars: list[Bar], chart: Extraction) -> list[BarLine]:
-    """Work out where each bar line goes, at the height of its chord."""
+def place_bars(bars: list[Entry], chart: Extraction) -> list[BarLine]:
+    """Work out where each bar line goes, at the height of its chord.
+
+    Tempo changes are only checked.
+    """
     placed = []
     for bar in bars:
         if not 1 <= bar.chord <= len(chart.chords):
@@ -167,6 +202,8 @@ def place_bars(bars: list[Bar], chart: Extraction) -> list[BarLine]:
                 f"line {bar.source_line}: there is no chord {bar.chord}; "
                 f"the chart has {len(chart.chords)} chords"
             )
+        if isinstance(bar, TempoMark):
+            continue
         chord = chart.chords[bar.chord - 1]
         if bar.offset is not None:
             x = chord.x0 + bar.offset
@@ -185,11 +222,11 @@ def place_bars(bars: list[Bar], chart: Extraction) -> list[BarLine]:
 def draw_bars(
     pdf_path: Path,
     output_path: Path,
-    bars: list[Bar],
+    bars: list[Entry],
     chart: Extraction,
     details: Details = Details(),
 ) -> None:
-    """Write a copy of the PDF with the bar lines and song details added.
+    """Write a copy of the PDF with the bar list and song details added.
 
     chart must be the result of extract_chords for the same PDF.
     """
@@ -202,8 +239,52 @@ def draw_bars(
             f"0 G {_LINE_WIDTH} w {line.x:.2f} {height - line.top:.2f} m "
             f"{line.x:.2f} {height - line.bottom:.2f} l S"
         )
+    for mark in bars:
+        if isinstance(mark, TempoMark):
+            page, command = _tempo_change(mark, chart, lines, details)
+            commands[page] += command
     positions = [(line.page, line.x) for line in lines]
     _write_copy(pdf_path, output_path, commands, positions, chart, details)
+
+
+def _tempo_change(
+    mark: TempoMark, chart: Extraction, lines: list[BarLine], details: Details
+) -> tuple[int, list[str]]:
+    """The page, and commands that print the tempo in free space by its chord."""
+    match = _TEMPO.fullmatch(details.tempo.strip().replace("\u2669", "quarter"))
+    beat = f"{match['dotted'] or ''}{match['beat']} = " if match and match["beat"] else ""
+    text = _tempo_sign(f"{beat}{mark.speed}")
+    width, height = _text_width("/Bold", _TEMPO_SIZE, text), _TEMPO_SIZE
+    chord = chart.chords[mark.chord - 1]
+    taken = [box[1:] for box in chart.occupied if box[0] == chord.page]
+    # Room for the numbers in the numbered copy.
+    taken += [
+        (c.x1, c.top, c.x1 + 3.5 * len(str(c.number)), c.top + _NUMBER_SIZE)
+        for c in chart.chords
+        if c.page == chord.page
+    ]
+    taken += [(b.x, b.top, b.x, b.bottom) for b in lines if b.page == chord.page]
+    page_width = chart.page_sizes[chord.page - 1][0]
+
+    def is_free(x: float, top: float) -> bool:
+        return 5 <= x <= page_width - 5 - width and not any(
+            x - 1 < right
+            and left < x + width + 1
+            and top + 1 < bottom
+            and up < top + height
+            for left, up, right, bottom in taken
+        )
+
+    above = chord.top - height
+    beside = chord.top + (chord.bottom - chord.top - height) / 2
+    # Above the chord, or above and just right of a section heading.
+    choices = [
+        (chord.x0 + step, above - lift) for step in range(0, 40, 6) for lift in (0, 5)
+    ]
+    choices += [(chord.x0 - width - 6, beside), (chord.x1 + 14, beside)]
+    x, top = next((c for c in choices if is_free(*c)), choices[0])
+    y = chart.page_sizes[chord.page - 1][1] - top - height * 0.9
+    return chord.page, _text_with_notes("/Bold", _TEMPO_SIZE, x, y, text)
 
 
 def number_chords(pdf_path: Path, output_path: Path, chart: Extraction) -> None:
@@ -302,7 +383,6 @@ def _text_with_notes(
     font: str, size: float, x: float, y: float, text: str
 ) -> list[str]:
     """Commands that print one line, drawing any notes in it."""
-    widths = FONT_METRICS[str(_FONTS[font]["/BaseFont"])[1:]][1]
     commands = []
     for piece in re.split(f"([{''.join(_NOTE_SHAPES)}])", text):
         if piece in _NOTE_SHAPES:
@@ -310,11 +390,18 @@ def _text_with_notes(
                 f"q 0 g 0 G {size:.2f} 0 0 {size:.2f} {x:.2f} {y:.2f} cm "
                 f"{_NOTE_SHAPES[piece]}Q"
             )
-            x += _NOTE_WIDTH * size
         elif piece:
             commands.append(
                 f"BT 0 g {font} {size:.2f} Tf {x:.2f} {y:.2f} Td "
                 f"<{piece.encode('cp1252').hex()}> Tj ET"
             )
-            x += sum(widths.get(char, 556) for char in piece) * size / 1000
+        x += _text_width(font, size, piece)
     return commands
+
+
+def _text_width(font: str, size: float, text: str) -> float:
+    widths = FONT_METRICS[str(_FONTS[font]["/BaseFont"])[1:]][1]
+    return size * sum(
+        _NOTE_WIDTH if char in _NOTE_SHAPES else widths.get(char, 556) / 1000
+        for char in text
+    )
