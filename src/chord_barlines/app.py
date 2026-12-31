@@ -198,7 +198,7 @@ def build_app() -> gr.Blocks:
                         artist = gr.Textbox(label="Artist")
                     with gr.Row():
                         key = gr.Textbox(label="Key / scale", placeholder="A major")
-                        tempo = gr.Textbox(label="Tempo", placeholder="120")
+                        tempo = gr.Textbox(label="Tempo (or range)", placeholder="120 or 96-120")
                         metre = gr.Textbox(label="Time signature", placeholder="4/4")
                 gr.Markdown(
                     "Printed at the top of the PDF. Key, tempo and time signature "

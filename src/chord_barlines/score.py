@@ -162,25 +162,38 @@ def _key_name(key) -> str:
 
 
 def _tempo(score) -> str:
-    """The first printed tempo: a number, or a word such as "Allegro"."""
+    """The printed tempo, as a range if it changes, or a word such as "Allegro"."""
     from music21.tempo import defaultTempoValues
 
     marks = list(score.recurse().getElementsByClass("MetronomeMark"))
-    for mark in marks:
-        if mark.number and not mark.numberImplicit:
-            unit = mark.referent.fullName.lower()
-            suffix = "" if unit == "quarter" else f" BPM ({unit})"
-            return f"{round(mark.number)}{suffix}"
-        if mark.text:
-            return mark.text
+    printed = [m for m in marks if m.text or (m.number and not m.numberImplicit)]
+    numbered = [m for m in printed if m.number and not m.numberImplicit]
+    if numbered and printed[0] is numbered[0]:
+        return _tempo_range(numbered)
+    if printed:
+        return printed[0].text
     for text in score.recurse().getElementsByClass("TextExpression"):
         words = (text.content or "").lower().split()
         if words and words[0].strip(".,") in defaultTempoValues:
             return text.content.strip()
-    for mark in marks:
-        if mark.numberSounding:  # set for playback but not printed
-            return f"{round(mark.numberSounding)}"
-    return ""
+    # Set for playback but not printed.
+    speeds = [round(m.numberSounding) for m in marks if m.numberSounding]
+    return _span(speeds) if speeds else ""
+
+
+def _tempo_range(marks) -> str:
+    """Slowest to fastest, all counted in the first mark's beat."""
+    beat = marks[0].referent
+    speeds = [
+        round(m.number * m.referent.quarterLength / beat.quarterLength) for m in marks
+    ]
+    unit = beat.fullName.lower()
+    return _span(speeds) if unit == "quarter" else f"{unit} = {_span(speeds)}"
+
+
+def _span(speeds: list[int]) -> str:
+    low, high = min(speeds), max(speeds)
+    return f"{low}" if low == high else f"{low}\u2013{high}"
 
 
 def _describe(score, details: Details) -> str:

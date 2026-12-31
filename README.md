@@ -102,6 +102,11 @@ kept. If a score's stated key does not fit its notes, the key is left for Claude
 to settle. If the score is in another key than the chart, correct the key
 yourself.
 
+If the tempo changes during the song, the field shows the slowest and fastest
+values, such as `96–120`. The PDF prints it with its beat, as in ♩ = 96–120. A
+number alone counts quarter notes. For another beat, type `dotted quarter = 60`;
+`half` and `eighth` work too. Words such as `Slowly` are printed as they are.
+
 For photos, select all the pages at once. Export MuseScore and Guitar Pro files
 as MusicXML first. Pages can be misread, so check those results with more care.
 

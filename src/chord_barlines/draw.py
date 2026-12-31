@@ -6,6 +6,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from pdfminer.fontmetrics import FONT_METRICS
 from pypdf import PageObject, PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
@@ -19,6 +20,29 @@ _NUMBER_COLOUR = "0.76 0.25 0.05"  # orange, as red, green and blue
 _TITLE_SIZE = 13  # points
 _DETAILS_SIZE = 9.5  # points
 _PAGE_MARGIN = 18  # points kept free above the details
+
+_TEMPO = re.compile(
+    r"(?:(?P<dotted>dotted )?(?P<beat>half|quarter|eighth) ?= ?)?"
+    r"(?P<low>\d+)(?: ?(?:-|\u2013|to) ?(?P<high>\d+))?(?: ?bpm)?",
+    re.ASCII | re.IGNORECASE,
+)
+_NOTES = {"half": "\U0001d15e", "quarter": "\u2669", "eighth": "\u266a"}
+# Helvetica has no notes, so they are drawn, in units of the font size.
+_NOTE_WIDTH = 0.5
+_HEAD = (
+    "q 0.94 0.34 -0.34 0.94 0.2 0.15 cm 0.17 0 m 0.17 0.066 0.094 0.12 0 0.12 c "
+    "-0.094 0.12 -0.17 0.066 -0.17 0 c -0.17 -0.066 -0.094 -0.12 0 -0.12 c "
+    "0.094 -0.12 0.17 -0.066 0.17 0 c h {paint} Q "
+)
+_STEM = "0.32 0.19 0.045 0.76 re f "
+_FLAG = (
+    "0.34 0.95 m 0.36 0.76 0.6 0.7 0.48 0.4 c 0.52 0.6 0.4 0.64 0.34 0.68 c h f "
+)
+_NOTE_SHAPES = {
+    _NOTES["half"]: _HEAD.format(paint="0.06 w S") + _STEM,
+    _NOTES["quarter"]: _HEAD.format(paint="f") + _STEM,
+    _NOTES["eighth"]: _HEAD.format(paint="f") + _STEM + _FLAG,
+}
 
 
 def _font(name: str) -> DictionaryObject:
@@ -55,7 +79,7 @@ class Details:
     song: str = ""
     artist: str = ""
     key: str = ""  # key or scale, such as "A major"
-    tempo: str = ""  # a bare number means beats per minute
+    tempo: str = ""  # such as "96", "96-120", "dotted quarter = 60" or "Slowly"
     time_signature: str = ""
 
     def lines(self, heading: str = "") -> list[tuple[str, float, str]]:
@@ -67,16 +91,26 @@ class Details:
         names = [name.strip() for name in (self.song, self.artist) if name.strip()]
         if names and not all(_letters(name) in _letters(heading) for name in names):
             lines.append(("/Bold", _TITLE_SIZE, " \u2013 ".join(names)))
-        tempo = self.tempo.strip()
         facts = {
             "Key": self.key.strip(),
-            "Tempo": f"{tempo} BPM" if tempo.isdecimal() else tempo,
+            "Tempo": _tempo_sign(self.tempo.strip()),
             "Time": self.time_signature.strip(),
         }
         text = "   \u2022   ".join(f"{k}: {v}" for k, v in facts.items() if v)
         if text:
             lines.append(("/Num", _DETAILS_SIZE, text))
         return lines
+
+
+def _tempo_sign(tempo: str) -> str:
+    """The tempo as "note = number". A bare number counts quarter notes."""
+    match = _TEMPO.fullmatch(tempo.replace("\u2669", "quarter"))
+    if not match:
+        return tempo
+    note = _NOTES[(match["beat"] or "quarter").lower()]
+    dot = "\u00b7" if match["dotted"] else ""
+    high = f"\u2013{match['high']}" if match["high"] else ""
+    return f"{note}{dot} = {match['low']}{high}"
 
 
 def _letters(text: str) -> str:
@@ -251,17 +285,36 @@ def _add_title(
     for font, size, text in title:
         text = text.replace("\u266f", "#").replace("\u266d", "b")
         try:
-            encoded = text.encode("cp1252")
+            re.sub(f"[{''.join(_NOTE_SHAPES)}]", "", text).encode("cp1252")
         except UnicodeEncodeError as error:
             raise DetailsError(
-                f'"{text[error.start]}" cannot be printed; use Latin letters'
+                f'"{error.object[error.start]}" cannot be printed; use Latin letters'
             ) from error
         # Helvetica averages about 0.56 of its size per character.
         fitted = min(size, room / (0.56 * len(text)))
         y -= size
-        commands.append(
-            f"BT 0 g {font} {fitted:.2f} Tf {left:.2f} {y:.2f} Td "
-            f"<{encoded.hex()}> Tj ET"
-        )
+        commands += _text_with_notes(font, fitted, left, y, text)
         y -= size * 0.35
+    return commands
+
+
+def _text_with_notes(
+    font: str, size: float, x: float, y: float, text: str
+) -> list[str]:
+    """Commands that print one line, drawing any notes in it."""
+    widths = FONT_METRICS[str(_FONTS[font]["/BaseFont"])[1:]][1]
+    commands = []
+    for piece in re.split(f"([{''.join(_NOTE_SHAPES)}])", text):
+        if piece in _NOTE_SHAPES:
+            commands.append(
+                f"q 0 g 0 G {size:.2f} 0 0 {size:.2f} {x:.2f} {y:.2f} cm "
+                f"{_NOTE_SHAPES[piece]}Q"
+            )
+            x += _NOTE_WIDTH * size
+        elif piece:
+            commands.append(
+                f"BT 0 g {font} {size:.2f} Tf {x:.2f} {y:.2f} Td "
+                f"<{piece.encode('cp1252').hex()}> Tj ET"
+            )
+            x += sum(widths.get(char, 556) for char in piece) * size / 1000
     return commands

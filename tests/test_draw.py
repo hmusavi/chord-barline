@@ -5,7 +5,7 @@ from pypdf.generic import RectangleObject
 from test_extract import make_pdf
 
 from chord_barlines.cli import main
-from chord_barlines.draw import Bar, BarListError, parse_bar_list
+from chord_barlines.draw import Bar, BarListError, Details, parse_bar_list
 from chord_barlines.extract import extract_chords
 
 
@@ -151,9 +151,28 @@ def test_details_are_printed_in_the_top_margin(chart):
     height, lines, _ = details_page(chart, *options)
     assert height == 800
     assert lines[0]["text"] == "Bølge \u2013 Me"
-    assert lines[1]["text"].split(" \u2022 ") == ["Key: Gm", "Tempo: 96 BPM", "Time: 3/4"]
+    assert lines[1]["text"].split(" \u2022 ") == ["Key: Gm", "Tempo: = 96", "Time: 3/4"]
     assert lines[2]["text"].startswith("G")
     assert lines[1]["bottom"] < lines[2]["top"]
+
+
+@pytest.mark.parametrize(
+    "tempo, printed",
+    [
+        ("96", "\u2669 = 96"),
+        ("96 BPM", "\u2669 = 96"),
+        ("96-120", "\u2669 = 96\u2013120"),
+        ("\u2669 = 96 \u2013 120", "\u2669 = 96\u2013120"),
+        ("Dotted quarter = 60", "\u2669\u00b7 = 60"),
+        ("eighth=180", "\u266a = 180"),
+        ("half = 60", "\U0001d15e = 60"),
+        ("Slowly", "Slowly"),
+    ],
+)
+def test_tempo_is_printed_with_its_beat(chart, tempo, printed):
+    assert Details(tempo=tempo).lines()[0][2] == f"Tempo: {printed}"
+    _, lines, _ = details_page(chart, "--tempo", tempo)
+    assert lines[0]["text"].startswith("Tempo:")
 
 
 def test_page_grows_when_the_top_margin_is_too_small(tmp_path):

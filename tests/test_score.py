@@ -129,7 +129,7 @@ def test_app_warns_when_pages_are_sent(chart, tmp_path):  # noqa: F811
         (
             "G",
             [tempo.MetronomeMark(number=60, referent=note.Note(quarterLength=1.5))],
-            ("", "60 BPM (dotted quarter)"),
+            ("", "dotted quarter = 60"),
         ),
         ("G", [], ("", "")),
     ],
@@ -139,6 +139,29 @@ def test_key_tempo_and_metre_are_read(tmp_path, chord, marks, expected):
     details = load_score([path]).details
     assert (details.key, details.tempo) == expected
     assert details.time_signature == "4/4"
+
+
+@pytest.mark.parametrize(
+    "marks, expected",
+    [
+        ([(120, 1), (96, 1), (108, 1)], "96\u2013120"),
+        ([(96, 1), (96, 1)], "96"),
+        ([(60, 1.5), (120, 1)], "dotted quarter = 60\u201380"),
+    ],
+)
+def test_changing_tempo_gives_a_range(tmp_path, marks, expected):
+    part = stream.Part()
+    for number, (speed, length) in enumerate(marks, start=1):
+        measure = stream.Measure(number=number)
+        if number == 1:
+            measure.append(meter.TimeSignature("4/4"))
+        beat = note.Note(quarterLength=length)
+        measure.insert(0, tempo.MetronomeMark(number=speed, referent=beat))
+        measure.append(note.Note("C4", quarterLength=4))
+        part.append(measure)
+    path = tmp_path / "s.musicxml"
+    stream.Score([part]).write("musicxml", fp=str(path))
+    assert load_score([path]).details.tempo == expected
 
 
 def test_score_fills_empty_details_but_keeps_typed_ones(chart, tmp_path):  # noqa: F811

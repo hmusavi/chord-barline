@@ -105,7 +105,9 @@ SET_DETAILS = {
     "description": (
         "Set the song details printed at the top of the chart. Pass an empty "
         'string for each value that should stay as it is. Examples: key "A '
-        'major", tempo "120" (beats per minute), time_signature "4/4".'
+        'major", time_signature "4/4", tempo "120" (quarter notes per minute), '
+        '"96-120" (slowest to fastest, if the tempo changes) or "dotted quarter = '
+        '60" (another beat: half, quarter or eighth, dotted or not).'
     ),
     "strict": True,
     "input_schema": {

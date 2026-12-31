@@ -37,7 +37,7 @@ def main(argv: list[str] | None = None) -> int:
     details.add_argument("--song", default="")
     details.add_argument("--artist", default="")
     details.add_argument("--key", default="", help='such as "A major"')
-    details.add_argument("--tempo", default="", help="such as 120")
+    details.add_argument("--tempo", default="", help='such as 120, 96-120 or "dotted quarter = 60"')
     details.add_argument("--time", default="", help="such as 4/4")
     number = commands.add_parser(
         "number", help="write a copy of the chart with the chord numbers on it"
