@@ -14,6 +14,8 @@ from pathlib import Path
 import pypdfium2
 from PIL import Image, ImageOps
 
+from .draw import Details
+
 NOTATION = {".mxl", ".musicxml", ".xml", ".mid", ".midi"}
 PICTURES = {".jpg", ".jpeg", ".png", ".webp"}
 FORMATS = sorted(NOTATION | PICTURES | {".pdf"})
@@ -32,6 +34,7 @@ class Score:
     name: str
     content: list[dict]  # content blocks for the Claude API
     sends_pages: bool  # whether the pages themselves are sent, lyrics included
+    details: Details = Details()  # key, tempo and time signature, where known
 
 
 def load_score(paths: list[str | Path]) -> Score:
@@ -39,11 +42,13 @@ def load_score(paths: list[str | Path]) -> Score:
     files = [Path(path) for path in paths]
     if not files:
         raise ScoreError("no file was chosen")
-    content, size = [], 0
+    content, size, details = [], 0, Details()
     for file in files:
         suffix = file.suffix.lower()
         if suffix in NOTATION:
-            text = describe_notation(file)
+            text, found = read_notation(file)
+            if details == Details():
+                details = found
             content.append({"type": "text", "text": f"<score>\n{text}\n</score>"})
         elif suffix == ".pdf":
             data = _read_pdf(file)
@@ -61,7 +66,7 @@ def load_score(paths: list[str | Path]) -> Score:
     if size > _MAX_BYTES:
         raise ScoreError(f"the score is larger than {_MAX_BYTES // 1_000_000} MB")
     sends_pages = any(file.suffix.lower() not in NOTATION for file in files)
-    return Score(", ".join(file.name for file in files), content, sends_pages)
+    return Score(", ".join(file.name for file in files), content, sends_pages, details)
 
 
 def _block(kind: str, media_type: str, data: bytes) -> dict:
@@ -101,8 +106,11 @@ def _read_picture(path: Path) -> bytes:
     return output.getvalue()
 
 
-def describe_notation(path: Path) -> str:
-    """List each bar's harmony, in playing order. Never includes lyrics."""
+def read_notation(path: Path) -> tuple[str, Details]:
+    """Each bar's harmony in playing order, and the key, tempo and metre.
+
+    Never includes lyrics.
+    """
     from music21 import converter, stream  # slow to import
 
     try:
@@ -111,17 +119,83 @@ def describe_notation(path: Path) -> str:
             score = converter.parse(path, forceSource=True)
             if not isinstance(score, stream.Score):
                 raise ScoreError(f"{path.name} does not contain a single score")
-            return _describe(score)
+            details = _details(score)
+            return _describe(score, details), details
     except ScoreError:
         raise
     except Exception as error:  # music21 raises many unrelated types
         raise ScoreError(f"{path.name} cannot be read as a music score") from error
 
 
-def _describe(score) -> str:
+def _details(score) -> Details:
+    """What the score itself states. Anything doubtful is left empty."""
+    everything = score.recurse()
+    metres = [m.ratioString for m in everything.getElementsByClass("TimeSignature")]
+    return Details(
+        key=_key(score),
+        tempo=_tempo(score),
+        time_signature=", ".join(dict.fromkeys(metres)),
+    )
+
+
+def _key(score) -> str:
+    """The stated key, if the notes bear it out.
+
+    Files often state a major key for a minor piece, or C major for no reason.
+    """
+    signature = next(iter(score.recurse().getElementsByClass("KeySignature")), None)
+    if signature is None:
+        return ""
+    likely = score.analyze("key")
+    if not hasattr(signature, "mode"):  # only sharps or flats are given
+        return _key_name(likely) if likely.sharps == signature.sharps else ""
+    symbols = list(score.recurse().getElementsByClass("ChordSymbol"))
+    last = symbols[-1] if symbols else list(score.chordify().recurse().notes)[-1]
+    ends_on_tonic = last.root().name == signature.tonic.name
+    if ends_on_tonic or _key_name(likely) == _key_name(signature):
+        return _key_name(signature)
+    return ""
+
+
+def _key_name(key) -> str:
+    return f"{key.tonic.name.replace('-', 'b')} {key.mode}"
+
+
+def _tempo(score) -> str:
+    """The first printed tempo: a number, or a word such as "Allegro"."""
+    from music21.tempo import defaultTempoValues
+
+    marks = list(score.recurse().getElementsByClass("MetronomeMark"))
+    for mark in marks:
+        if mark.number and not mark.numberImplicit:
+            unit = mark.referent.fullName.lower()
+            suffix = "" if unit == "quarter" else f" BPM ({unit})"
+            return f"{round(mark.number)}{suffix}"
+        if mark.text:
+            return mark.text
+    for text in score.recurse().getElementsByClass("TextExpression"):
+        words = (text.content or "").lower().split()
+        if words and words[0].strip(".,") in defaultTempoValues:
+            return text.content.strip()
+    for mark in marks:
+        if mark.numberSounding:  # set for playback but not printed
+            return f"{round(mark.numberSounding)}"
+    return ""
+
+
+def _describe(score, details: Details) -> str:
     from music21 import repeat
 
     rows = []
+    if details.key:
+        rows.append(f"Key: {details.key}")
+    else:
+        rows.append(
+            "The key is missing or its key signature does not fit the notes. "
+            f"The notes suggest {_key_name(score.analyze('key'))}."
+        )
+    if details.tempo:
+        rows.append(f"Tempo: {details.tempo}")
     try:
         score = score.expandRepeats()
     except repeat.ExpanderException:
@@ -146,11 +220,6 @@ def _describe(score) -> str:
     marks = list(parts[0].getElementsByClass("Measure")) if parts else []
     if not bars:
         raise ScoreError("the score contains no bars")
-    for mark in parts[0].recurse().getElementsByClass("MetronomeMark") if parts else ():
-        if mark.number:
-            unit = mark.referent.fullName.lower()
-            rows.append(f"Tempo: {mark.number:g} per {unit}")
-            break
     for signature in source.recurse().getElementsByClass("KeySignature"):
         sharps = signature.sharps
         rows.append(f"Key signature: {abs(sharps)} {'flats' if sharps < 0 else 'sharps'}")

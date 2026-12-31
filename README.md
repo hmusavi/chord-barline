@@ -40,7 +40,10 @@ uv run chord-barlines app
 ```
 
 The app opens in your browser. If it does not, open the address shown in the
-terminal, usually <http://127.0.0.1:7860>. Keep the terminal open.
+terminal, usually <http://127.0.0.1:7860>. Keep the terminal open: the app runs
+there, and the browser only shows it. You do not need to type anything. If the
+terminal seems stuck after you click in it, press `Enter` once: in some Windows
+terminals, selecting text pauses the program.
 
 To stop, press `Ctrl+C` in that terminal. Closing the browser tab does not stop
 the app. Download your files first, because the app's own copies are temporary.
@@ -53,9 +56,9 @@ Restart the app after changing `.env`.
    `-bars` copy, or new bar lines are drawn over the old ones.
 2. **Check the song details.** The song and artist come from the file name and
    help Claude recognise the song. Everything you fill in is printed at the top
-   of the PDF. Claude fills in an empty key, tempo or time signature when it
-   suggests the bar lines; check the tempo, which may be from memory. The song
-   and artist are not printed again if the chart already has both as its title.
+   of the PDF. The key, tempo and time signature stay empty until you add a
+   music score or type them. The song and artist are not printed again if the
+   chart already has both as its title.
 3. **Add the sheet music, if you have it.** Choose "Upload music score". This
    is the best way to get the bars right. See [Sheet music](#sheet-music).
 4. **Choose "Suggest all bar lines".** This can take a minute or more. The
@@ -92,6 +95,12 @@ symbols above the staff. A different key is fine.
 | MIDI | `.mid`, `.midi` | bars, beats and notes |
 | PDF | `.pdf`, up to 50 pages | the pages, **including any lyrics** |
 | Photos or scans | `.jpg`, `.png`, `.webp` | the pages, **including any lyrics** |
+
+The key, tempo and time signature are read from the score: at once for MusicXML
+and MIDI, and with your first message for a PDF or photos. Values you typed are
+kept. If a score's stated key does not fit its notes, the key is left for Claude
+to settle. If the score is in another key than the chart, correct the key
+yourself.
 
 For photos, select all the pages at once. Export MuseScore and Guitar Pro files
 as MusicXML first. Pages can be misread, so check those results with more care.

@@ -73,10 +73,14 @@ def _score_outputs(session: Session | None) -> tuple:
     elif score.sends_pages:
         status = (
             f"**{score.name}**: ⚠️ these pages, **including any lyrics on them**, "
-            "are sent to Claude when you send a message."
+            "are sent to Claude when you send a message. Claude then fills in "
+            "the key, tempo and time signature."
         )
     else:
-        status = f"**{score.name}**: only its bars, beats and chords are sent."
+        status = (
+            f"**{score.name}**: only its bars, beats and chords are sent. "
+            "Claude settles any detail still empty when you send a message."
+        )
     return (
         gr.update(interactive=session is not None),
         gr.update(visible=score is not None),
@@ -84,22 +88,32 @@ def _score_outputs(session: Session | None) -> tuple:
     )
 
 
-def add_score(paths: list[str] | None, session: Session | None) -> tuple:
-    """Values for the score button, remove button and score status."""
+def add_score(paths: list[str] | None, session: Session | None, *details: str) -> tuple:
+    """Values for: score button, remove button, score status, five details,
+    preview, bar list, three downloads."""
     if session is None:
         raise gr.Error("Open a chart first.")
+    _set_details(session, details)
     try:
-        session.score = load_score(paths or [])
-    except (OSError, ScoreError) as error:
+        session.use_score(load_score(paths or []))
+    except (OSError, ScoreError, DetailsError) as error:
         raise gr.Error(f"Cannot use this score: {error}") from error
-    return _score_outputs(session)
+    return _score_and_chart(session)
 
 
-def remove_score(session: Session | None) -> tuple:
-    """Values for the score button, remove button and score status."""
-    if session:
-        session.score = None
-    return _score_outputs(session)
+def remove_score(session: Session, *details: str) -> tuple:
+    """The same values as add_score."""
+    _set_details(session, details)
+    session.use_score(None)
+    return _score_and_chart(session)
+
+
+def _score_and_chart(session: Session) -> tuple:
+    return (
+        *_score_outputs(session),
+        *astuple(session.details),
+        *_chart_outputs(session),
+    )
 
 
 def respond(
@@ -187,7 +201,8 @@ def build_app() -> gr.Blocks:
                         tempo = gr.Textbox(label="Tempo", placeholder="120")
                         metre = gr.Textbox(label="Time signature", placeholder="4/4")
                 gr.Markdown(
-                    "Printed at the top of the PDF. Claude fills in the empty ones."
+                    "Printed at the top of the PDF. Key, tempo and time signature "
+                    "are filled in from the music score, or type them yourself."
                 )
                 with gr.Row():
                     score = gr.UploadButton(
@@ -244,8 +259,18 @@ def build_app() -> gr.Blocks:
             show_progress="hidden",
             **serial,
         )
-        score.upload(add_score, [score, session], score_info, **serial)
-        remove.click(remove_score, session, score_info, **serial)
+        score.upload(
+            add_score,
+            [score, session, *details],
+            [*score_info, *details, *chart],
+            **serial,
+        )
+        remove.click(
+            remove_score,
+            [session, *details],
+            [*score_info, *details, *chart],
+            **serial,
+        )
         gr.on(
             [message.submit, send.click],
             respond,

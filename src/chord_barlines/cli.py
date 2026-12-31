@@ -50,6 +50,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "app":
+        print(
+            "Starting the app. Your browser will open in a few seconds.\n"
+            "Keep this window open. To stop the app, press Ctrl+C here.",
+            flush=True,
+        )
         from .app import launch  # slow to import
 
         launch()

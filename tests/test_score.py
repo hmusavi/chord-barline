@@ -2,17 +2,21 @@ import base64
 import io
 
 import pytest
-from music21 import bar, expressions, harmony, meter, note, stream
+from music21 import bar, expressions, harmony, key, meter, note, stream, tempo
 from PIL import Image
 from test_chat import chart, fake_client, text  # noqa: F401
 from test_extract import make_pdf
 
 from chord_barlines import app
 from chord_barlines.chat import ChatError, Session
-from chord_barlines.score import FORMATS, ScoreError, describe_notation, load_score
+from chord_barlines.score import FORMATS, ScoreError, load_score, read_notation
 
 
-def make_score(path, bars, repeat=False, kind="musicxml"):
+def describe_notation(path):
+    return read_notation(path)[0]
+
+
+def make_score(path, bars, repeat=False, kind="musicxml", marks=()):
     """Write a 4/4 score. Each bar is a list of (beat, chord)."""
     part = stream.Part()
     for number, chords in enumerate(bars, start=1):
@@ -20,6 +24,8 @@ def make_score(path, bars, repeat=False, kind="musicxml"):
         if number == 1:
             measure.append(meter.TimeSignature("4/4"))
             measure.insert(0, expressions.RehearsalMark("A"))
+            for mark in marks:
+                measure.insert(0, mark)
         for _ in range(4):
             sung = note.Note("C4")
             sung.lyric = "boat"
@@ -89,7 +95,7 @@ def test_score_is_sent_once_and_again_after_a_failure(chart, tmp_path):  # noqa:
         list(session.send("one"))
     list(session.send("one"))
     list(session.send("two"))
-    session.score = None
+    session.use_score(None)
     list(session.send("three"))
     session.restart_conversation()
     list(session.send("four"))
@@ -103,11 +109,49 @@ def test_score_is_sent_once_and_again_after_a_failure(chart, tmp_path):  # noqa:
 
 
 def test_app_warns_when_pages_are_sent(chart, tmp_path):  # noqa: F811
-    session = app.open_chart(str(chart))[0]
+    session, *details = app.open_chart(str(chart))[:6]
     pdf = make_pdf(tmp_path / "s.pdf", [(9, 99, "x")])
-    assert "including any lyrics" in app.add_score([str(pdf)], session)[2]
+    assert "including any lyrics" in app.add_score([str(pdf)], session, *details)[2]
+    assert session.details.key == ""
     xml = make_score(tmp_path / "s.musicxml", [[(1, "G")]])
-    assert "only its bars" in app.add_score([str(xml)], session)[2]
+    assert "only its bars" in app.add_score([str(xml)], session, *details)[2]
     assert session.score.name == "s.musicxml"
-    app.remove_score(session)
+    app.remove_score(session, *details)
     assert session.score is None
+
+
+@pytest.mark.parametrize(
+    "chord, marks, expected",
+    [
+        ("B-", [key.Key("B-"), tempo.MetronomeMark(number=96)], ("Bb major", "96")),
+        ("F#m", [key.Key("f#"), tempo.MetronomeMark("Allegro")], ("F# minor", "Allegro")),
+        ("E", [key.Key("A-")], ("", "")),  # stated key does not fit
+        (
+            "G",
+            [tempo.MetronomeMark(number=60, referent=note.Note(quarterLength=1.5))],
+            ("", "60 BPM (dotted quarter)"),
+        ),
+        ("G", [], ("", "")),
+    ],
+)
+def test_key_tempo_and_metre_are_read(tmp_path, chord, marks, expected):
+    path = make_score(tmp_path / "s.musicxml", [[(1, chord)]], marks=marks)
+    details = load_score([path]).details
+    assert (details.key, details.tempo) == expected
+    assert details.time_signature == "4/4"
+
+
+def test_score_fills_empty_details_but_keeps_typed_ones(chart, tmp_path):  # noqa: F811
+    session, *details = app.open_chart(str(chart))[:6]
+    assert details[2:] == ["", "", ""]
+    details[3] = "100"  # typed tempo
+    marks = [key.Key("G"), tempo.MetronomeMark(number=96)]
+    first = make_score(tmp_path / "1.musicxml", [[(1, "G")]], marks=marks)
+    second = make_score(tmp_path / "2.musicxml", [[(1, "D")]], marks=[key.Key("D")])
+
+    shown = app.add_score([str(first)], session, *details)[3:8]
+    assert shown == ("Paper Boat", "", "G major", "100", "4/4")
+    shown = app.add_score([str(second)], session, *shown)[3:8]
+    assert shown == ("Paper Boat", "", "D major", "100", "4/4")
+    shown = app.remove_score(session, *shown)[3:8]
+    assert shown == ("Paper Boat", "", "", "100", "")
