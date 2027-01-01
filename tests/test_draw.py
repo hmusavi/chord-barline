@@ -54,7 +54,9 @@ def test_draws_on_a_copy(chart):
     assert chart.read_bytes() == original
     output = chart.with_name("chart-bars.pdf")
     before, after = extract_chords(chart), extract_chords(output)
-    assert after == before
+    assert after.chords == before.chords
+    footers = [box for box in after.occupied if box not in before.occupied]
+    assert all(top > 770 for _, _, top, _, _ in footers)
     g, d, _, em = before.chords
     expected = [
         (1, 47, g.top, g.bottom),
@@ -123,7 +125,7 @@ def test_number_writes_a_numbered_copy(chart, capsys):
             (page.page_number, char["text"], char["x0"], char["top"])
             for page in pdf.pages
             for char in page.chars
-            if char["fontname"] == "Helvetica"
+            if char["fontname"] == "Helvetica" and char["top"] < 770
         ]
         assert "paper boat" in pdf.pages[0].extract_text()
     chords = extract_chords(chart).chords

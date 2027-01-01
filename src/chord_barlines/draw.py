@@ -1,5 +1,6 @@
 """Draw bar lines, song details or chord numbers on a copy of a chart."""
 
+import math
 import re
 from collections import defaultdict
 from collections.abc import Iterable
@@ -352,7 +353,7 @@ def _add_title(
     left, content_top = chart.content_start
     free = float(box.top) - (chart.page_sizes[0][1] - content_top)
     needed = _PAGE_MARGIN + sum(size * 1.35 for _, size, _ in title) + 10
-    top = float(box.top) + max(0, needed - free)
+    top = float(box.top) + max(0, math.ceil(needed - free))
     if needed > free:
         box.top = top
         page.cropbox = box

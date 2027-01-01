@@ -8,6 +8,7 @@ from pathlib import Path
 
 import anthropic
 
+from .clean import open_chart
 from .draw import (
     BarListError,
     Details,
@@ -20,6 +21,7 @@ from .draw import (
     place_bars,
 )
 from .extract import Extraction, extract_chords
+from .layout import Layout, apply_layout
 from .match import Match, match_bars
 from .reflow import keep_together
 from .score import Score
@@ -131,12 +133,18 @@ class ChatError(Exception):
 class Session:
     """One chart, its bar list, and the conversation about it."""
 
-    def __init__(self, pdf_path: str | Path, client: anthropic.Anthropic | None = None):
+    def __init__(
+        self,
+        pdf_path: str | Path,
+        client: anthropic.Anthropic | None = None,
+        layout: Layout = Layout(),
+    ):
         self.pdf_path = Path(pdf_path)
+        self.layout = layout
         self._folder = tempfile.TemporaryDirectory(prefix="chord-barlines-")
         folder = Path(self._folder.name)
-        # The chart to draw on: a copy if chords had to move to their lyrics.
-        self._source, self.chart = _open_chart(self.pdf_path, folder)
+        # The chart to draw on: a copy with only the song.
+        self._source, self.chart, self.is_clean = open_chart(self.pdf_path, folder)
         self.details = details_from_name(self.pdf_path.stem)
         self.bars: list[Entry] = []  # bar lines and tempo changes
         self._client = client
@@ -159,6 +167,9 @@ class Session:
         bars = [unique[key] for key in sorted(unique)]
         draw_bars(self._source, self.output_pdf, bars, self.chart, details)
         number_chords(self.output_pdf, self.output_numbered, self.chart)
+        apply_layout(
+            [self.output_pdf, self.output_numbered], self.chart, bars, self.layout
+        )
         self.bars = bars
         self.details = details
         self.output_list.write_text(self.bar_list() + "\n", encoding="utf-8")
@@ -171,6 +182,17 @@ class Session:
     def set_details(self, details: Details) -> None:
         if details != self.details:
             self._update(self.bars, details)
+
+    def set_layout(self, layout: Layout) -> None:
+        if layout == self.layout:
+            return
+        before, self.layout = self.layout, layout
+        try:
+            self._update(self.bars, self.details)
+        except BarListError:
+            self.layout = before
+            self._update(self.bars, self.details)
+            raise
 
     def bar_list(self) -> str:
         """The bars in bar-list format, one row per chord line."""
@@ -355,13 +377,6 @@ class Session:
             return {**result, "content": content or "No change."}
         except (BarListError, DetailsError) as error:
             return {**result, "content": f"Nothing changed: {error}", "is_error": True}
-
-
-def _open_chart(pdf_path: Path, folder: Path) -> tuple[Path, Extraction]:
-    chart = extract_chords(pdf_path)
-    copy = folder / "chart.pdf"
-    moved = keep_together(pdf_path, copy, chart)
-    return (pdf_path if moved is chart else copy), moved
 
 
 def details_from_name(name: str) -> Details:

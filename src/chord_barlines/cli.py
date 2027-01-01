@@ -11,6 +11,7 @@ from pathlib import Path
 from pdfplumber.utils.exceptions import PdfminerException
 from pypdf.errors import PyPdfError
 
+from .clean import open_chart
 from .draw import (
     Bar,
     BarListError,
@@ -20,8 +21,8 @@ from .draw import (
     number_chords,
     parse_bar_list,
 )
-from .extract import Extraction, NoTextError, extract_chords
-from .reflow import keep_together
+from .extract import Extraction, NoTextError
+from .layout import SIZES, Layout, apply_layout
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -49,6 +50,17 @@ def main(argv: list[str] | None = None) -> int:
     number.add_argument(
         "-o", "--output", type=Path, help="default: <chart>-numbered.pdf"
     )
+    for command in (draw, number):
+        command.add_argument(
+            "--text-size",
+            type=int,
+            default=100,
+            choices=SIZES,
+            help="percent of the original size (default: 100)",
+        )
+        command.add_argument(
+            "--page-numbers", action="store_true", help="print page numbers"
+        )
     commands.add_parser("app", help="open the chat app in a browser")
     args = parser.parse_args(argv)
 
@@ -64,13 +76,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     try:
-        result = extract_chords(args.pdf)
-        if args.command in ("draw", "number"):
-            write = _draw if args.command == "draw" else _number
-            with tempfile.TemporaryDirectory(prefix="chord-barlines-") as folder:
-                copy = Path(folder) / "chart.pdf"
-                moved = keep_together(args.pdf, copy, result)
-                return write(args, args.pdf if moved is result else copy, moved)
+        with tempfile.TemporaryDirectory(prefix="chord-barlines-") as folder:
+            source, result, is_clean = open_chart(args.pdf, Path(folder))
+            if args.command in ("draw", "number"):
+                if not is_clean:
+                    print(
+                        "warning: some logos, notices or links could not be removed",
+                        file=sys.stderr,
+                    )
+                write = _draw if args.command == "draw" else _number
+                return write(args, source, result)
     except UnicodeDecodeError:
         print(f"error: {args.bars} is not a UTF-8 text file", file=sys.stderr)
         return 1
@@ -114,6 +129,7 @@ def _number(args: argparse.Namespace, source: Path, chart: Extraction) -> int:
     output = args.output or args.pdf.with_name(f"{args.pdf.stem}-numbered.pdf")
     _check_output(args.pdf, output)
     number_chords(source, output, chart)
+    apply_layout([output], chart, [], Layout(args.text_size, args.page_numbers))
     print(f"wrote {output} ({len(chart.chords)} chords)")
     return 0
 
@@ -124,6 +140,7 @@ def _draw(args: argparse.Namespace, source: Path, chart: Extraction) -> int:
     details = Details(args.song, args.artist, args.key, args.tempo, args.time)
     _check_output(args.pdf, output)
     draw_bars(source, output, bars, chart, details)
+    apply_layout([output], chart, bars, Layout(args.text_size, args.page_numbers))
     print(f"wrote {output} ({sum(isinstance(bar, Bar) for bar in bars)} bar lines)")
     return 0
 

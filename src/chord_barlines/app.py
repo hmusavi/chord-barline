@@ -13,6 +13,7 @@ from pypdf.errors import PyPdfError
 from .chat import ChatError, Session
 from .draw import BarListError, Details, DetailsError
 from .extract import NoTextError
+from .layout import SIZES, Layout
 from .match import Match, MatchError
 from .score import FORMATS, ScoreError, load_score
 
@@ -75,7 +76,9 @@ def _chart_outputs(session: Session) -> tuple:
     )
 
 
-def open_chart(path: str | None) -> tuple:
+def open_chart(
+    path: str | None, text_size: int = 100, page_numbers: bool = False
+) -> tuple:
     """Values for: session, five details, chat, preview, bar list, three downloads,
     score button, remove button, score status, bar lines button,
     three download buttons."""
@@ -89,13 +92,15 @@ def open_chart(path: str | None) -> tuple:
             *_download_buttons(False),
         )
     try:
-        session = Session(path)
+        session = Session(path, layout=Layout(text_size, page_numbers))
     except (OSError, NoTextError, BarListError) as error:
         raise gr.Error(f"Cannot use this chart: {error}") from error
     except (PdfminerException, PyPdfError) as error:
         raise gr.Error("This file cannot be read as a PDF.") from error
     if not session.chart.chords:
         raise gr.Error("No chord lines were found in this chart.")
+    if not session.is_clean:
+        gr.Warning("Some logos, notices or links could not be removed from this chart.")
     if session.chart.skipped:
         places = ", ".join(f"p{s.page} line {s.line}" for s in session.chart.skipped)
         gr.Warning(f"Some lines look partly like chords but were skipped: {places}")
@@ -279,6 +284,17 @@ def apply_details(session: Session | None, *details: str) -> tuple:
     return _chart_outputs(session)
 
 
+def apply_layout(session: Session | None, text_size: int, page_numbers: bool) -> tuple:
+    """Values for the preview, bar list and three downloads."""
+    if session is None:
+        return (gr.skip(),) * 5  # used when a chart is opened
+    try:
+        session.set_layout(Layout(text_size, page_numbers))
+    except BarListError as error:
+        raise gr.Error(f"Page layout not changed: {error}") from error
+    return _chart_outputs(session)
+
+
 def apply_list(text: str, session: Session | None) -> tuple:
     """Values for the preview, bar list and three downloads."""
     if session is None:
@@ -334,6 +350,16 @@ def build_app() -> gr.Blocks:
                 )
                 send = gr.Button("Send")
             with gr.Column():
+                with gr.Row():
+                    text_size = gr.Dropdown(
+                        [(f"{size}%", size) for size in SIZES],
+                        value=100,
+                        label="Text size",
+                        info="Lines too wide for the page are enlarged less.",
+                    )
+                    page_numbers = gr.Checkbox(
+                        label="Add page numbers", info="At the bottom of each page."
+                    )
                 pages = gr.Gallery(
                     label="Preview with chord numbers",
                     columns=1,
@@ -368,7 +394,7 @@ def build_app() -> gr.Blocks:
         score_info = [score, remove, score_status]
         upload.change(
             open_chart,
-            upload,
+            [upload, text_size, page_numbers],
             [session, *details, chat, *chart, *score_info, suggest, *downloads],
             **serial,
         )
@@ -379,6 +405,14 @@ def build_app() -> gr.Blocks:
             chart,
             trigger_mode="always_last",  # keep up with typing
             show_progress="hidden",
+            **serial,
+        )
+        gr.on(
+            [text_size.input, page_numbers.input],
+            apply_layout,
+            [session, text_size, page_numbers],
+            chart,
+            trigger_mode="always_last",
             **serial,
         )
         score.upload(
