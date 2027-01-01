@@ -76,9 +76,7 @@ def _chart_outputs(session: Session) -> tuple:
     )
 
 
-def open_chart(
-    path: str | None, text_size: int = 100, page_numbers: bool = False
-) -> tuple:
+def open_chart(path: str | None, text_size: int = 100) -> tuple:
     """Values for: session, five details, chat, preview, bar list, three downloads,
     score button, remove button, score status, bar lines button,
     three download buttons."""
@@ -92,7 +90,7 @@ def open_chart(
             *_download_buttons(False),
         )
     try:
-        session = Session(path, layout=Layout(text_size, page_numbers))
+        session = Session(path, layout=Layout(text_size))
     except (OSError, NoTextError, BarListError) as error:
         raise gr.Error(f"Cannot use this chart: {error}") from error
     except (PdfminerException, PyPdfError) as error:
@@ -284,14 +282,14 @@ def apply_details(session: Session | None, *details: str) -> tuple:
     return _chart_outputs(session)
 
 
-def apply_layout(session: Session | None, text_size: int, page_numbers: bool) -> tuple:
+def apply_layout(session: Session | None, text_size: int) -> tuple:
     """Values for the preview, bar list and three downloads."""
     if session is None:
         return (gr.skip(),) * 5  # used when a chart is opened
     try:
-        session.set_layout(Layout(text_size, page_numbers))
+        session.set_layout(Layout(text_size))
     except BarListError as error:
-        raise gr.Error(f"Page layout not changed: {error}") from error
+        raise gr.Error(f"Text size not changed: {error}") from error
     return _chart_outputs(session)
 
 
@@ -350,16 +348,12 @@ def build_app() -> gr.Blocks:
                 )
                 send = gr.Button("Send")
             with gr.Column():
-                with gr.Row():
-                    text_size = gr.Dropdown(
-                        [(f"{size}%", size) for size in SIZES],
-                        value=100,
-                        label="Text size",
-                        info="Lines too wide for the page are enlarged less.",
-                    )
-                    page_numbers = gr.Checkbox(
-                        label="Add page numbers", info="At the bottom of each page."
-                    )
+                text_size = gr.Dropdown(
+                    [(f"{size}%", size) for size in SIZES],
+                    value=100,
+                    label="Text size",
+                    info="Lines too wide for the page are enlarged less.",
+                )
                 pages = gr.Gallery(
                     label="Preview with chord numbers",
                     columns=1,
@@ -394,7 +388,7 @@ def build_app() -> gr.Blocks:
         score_info = [score, remove, score_status]
         upload.change(
             open_chart,
-            [upload, text_size, page_numbers],
+            [upload, text_size],
             [session, *details, chat, *chart, *score_info, suggest, *downloads],
             **serial,
         )
@@ -407,10 +401,9 @@ def build_app() -> gr.Blocks:
             show_progress="hidden",
             **serial,
         )
-        gr.on(
-            [text_size.input, page_numbers.input],
+        text_size.input(
             apply_layout,
-            [session, text_size, page_numbers],
+            [session, text_size],
             chart,
             trigger_mode="always_last",
             **serial,

@@ -53,7 +53,7 @@ def test_only_the_song_is_left(tmp_path):
         with pdfplumber.open(output) as pdf:
             [page] = pdf.pages
             assert not (page.images or page.rects or page.lines or page.curves or page.annots)
-            assert page.extract_text().splitlines()[-1] == FOOTER
+            assert page.extract_text().splitlines()[-1].startswith(FOOTER)
 
 
 def test_headers_and_page_numbers_go_but_the_song_stays(tmp_path):

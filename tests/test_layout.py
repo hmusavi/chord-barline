@@ -87,13 +87,13 @@ def test_a_wide_line_is_enlarged_only_as_far_as_it_fits(tmp_path):
 
 def test_page_numbers(tmp_path):
     path = make_pdf(tmp_path / "c.pdf", VERSE, VERSE)
-    session = Session(path, layout=Layout(page_numbers=True))
+    session = Session(path)
     for output in (session.output_pdf, session.output_numbered):
         assert [last_line(lines) for lines in visible(output)] == [
             f"{FOOTER} \u2022 1 / 2",
             f"{FOOTER} \u2022 2 / 2",
         ]
-    session.set_layout(Layout(150, True))
+    session.set_layout(Layout(150))
     assert [last_line(lines) for lines in visible(session.output_pdf)] == [
         f"{FOOTER} \u2022 {n} / 3" for n in range(1, 4)
     ]
@@ -101,7 +101,7 @@ def test_page_numbers(tmp_path):
 
 def test_footer_avoids_other_text(tmp_path):
     path = make_pdf(tmp_path / "c.pdf", [*VERSE, (280, 785, "Footer text")])
-    session = Session(path, layout=Layout(page_numbers=True))
+    session = Session(path)
     [(_, x, _)] = shown(session.output_pdf, FOOTER)
     assert x > 400
 
@@ -114,20 +114,20 @@ def test_rotated_page_keeps_the_old_layout(tmp_path):
     session = Session(path)
     before = session.output_pdf.read_bytes()
     with pytest.raises(app.gr.Error, match="rotated"):
-        app.apply_layout(session, 150, False)
+        app.apply_layout(session, 150)
     assert session.layout == Layout()
     assert len(session.output_pdf.read_bytes()) == len(before)
 
 
 def test_app_and_command_line(tmp_path):
     path = make_pdf(tmp_path / "c.pdf", VERSE)
-    session = app.open_chart(str(path), 150, True)[0]
-    assert session.layout == Layout(150, True)
-    assert len(app.apply_layout(session, 100, False)[0]) == 1
-    assert len(app.apply_layout(session, 150, False)[0]) == 2
+    session = app.open_chart(str(path), 150)[0]
+    assert session.layout == Layout(150)
+    assert len(app.apply_layout(session, 100)[0]) == 1
+    assert len(app.apply_layout(session, 150)[0]) == 2
 
     (tmp_path / "bars.txt").write_text("1 3")
-    options = ["--text-size", "150", "--page-numbers"]
+    options = ["--text-size", "150"]
     assert main(["draw", str(path), str(tmp_path / "bars.txt"), *options]) == 0
     assert main(["number", str(path), *options]) == 0
     for name in ("c-bars.pdf", "c-numbered.pdf"):

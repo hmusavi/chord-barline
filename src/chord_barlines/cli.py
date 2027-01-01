@@ -58,9 +58,6 @@ def main(argv: list[str] | None = None) -> int:
             choices=SIZES,
             help="percent of the original size (default: 100)",
         )
-        command.add_argument(
-            "--page-numbers", action="store_true", help="print page numbers"
-        )
     commands.add_parser("app", help="open the chat app in a browser")
     args = parser.parse_args(argv)
 
@@ -129,7 +126,7 @@ def _number(args: argparse.Namespace, source: Path, chart: Extraction) -> int:
     output = args.output or args.pdf.with_name(f"{args.pdf.stem}-numbered.pdf")
     _check_output(args.pdf, output)
     number_chords(source, output, chart)
-    apply_layout([output], chart, [], Layout(args.text_size, args.page_numbers))
+    apply_layout([output], chart, [], Layout(args.text_size))
     print(f"wrote {output} ({len(chart.chords)} chords)")
     return 0
 
@@ -140,7 +137,7 @@ def _draw(args: argparse.Namespace, source: Path, chart: Extraction) -> int:
     details = Details(args.song, args.artist, args.key, args.tempo, args.time)
     _check_output(args.pdf, output)
     draw_bars(source, output, bars, chart, details)
-    apply_layout([output], chart, bars, Layout(args.text_size, args.page_numbers))
+    apply_layout([output], chart, bars, Layout(args.text_size))
     print(f"wrote {output} ({sum(isinstance(bar, Bar) for bar in bars)} bar lines)")
     return 0
 

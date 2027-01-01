@@ -40,7 +40,6 @@ _FOOTER_BASELINE = 14  # points from the bottom of the page
 @dataclass(frozen=True)
 class Layout:
     text_size: int = 100  # percent of the original
-    page_numbers: bool = False
 
     def __post_init__(self):
         if not SIZES[0] <= self.text_size <= SIZES[-1]:
@@ -126,7 +125,7 @@ def apply_layout(
         placed = _arrange(pages, chart, layout.text_size / 100)
         for path in paths:
             _write(path, placed, chart.page_sizes[0])
-    footers = _footers(paths[-1], layout.page_numbers)
+    footers = _footers(paths[-1])
     for path in paths:
         _add_footers(path, footers)
 
@@ -346,14 +345,12 @@ def _as_form(page: PageObject, writer: PdfWriter):
     return writer._add_object(form.flate_encode())
 
 
-def _footers(path: Path, page_numbers: bool) -> list[tuple[str, float, float]]:
+def _footers(path: Path) -> list[tuple[str, float, float]]:
     """The (text, x, y) of each page's footer: at the bottom, where there is room."""
     pages = _render(path)
     spots = []
     for page in pages:
-        text = FOOTER
-        if page_numbers:
-            text += f"   \u2022   {page.number} / {len(pages)}"
+        text = f"{FOOTER}   \u2022   {page.number} / {len(pages)}"
         length = _text_width("/Num", _FOOTER_SIZE, text)
         width = page.image.width / _SCALE
         y = page.top - page.image.height / _SCALE + _FOOTER_BASELINE
