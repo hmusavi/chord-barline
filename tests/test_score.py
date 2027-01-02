@@ -1,9 +1,10 @@
 import base64
 import io
 from types import SimpleNamespace
+import zipfile
+import xml.etree.ElementTree as ET
 
 import pytest
-import xml.etree.ElementTree as ET
 from PIL import Image
 from test_chat import chart, fake_client, text  # noqa: F401
 from test_extract import make_pdf
@@ -109,6 +110,25 @@ def test_musicxml_gives_bars_and_beats_without_lyrics(tmp_path):
     assert "[A]" in description
     assert "bar 1: G@1 Bbm@3\nbar 2:\nbar 3: C/E@1" in description
     assert "boat" not in description
+
+
+def test_mxl_uses_container_rootfile(tmp_path):
+    path = tmp_path / "score.mxl"
+    container = (
+        '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+        '<rootfiles><rootfile full-path="score.xml"/></rootfiles></container>'
+    )
+    score = (
+        '<score-partwise xmlns="http://www.musicxml.org/ns/musicxml">'
+        "<part><measure number=\"1\"><attributes><time><beats>4</beats>"
+        "</time></attributes><harmony><root><root-step>G</root-step></root>"
+        "<kind>major</kind></harmony></measure></part></score-partwise>"
+    )
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("META-INF/container.xml", container)
+        archive.writestr("score.xml", score)
+
+    assert "bar 1: G@1" in describe_notation(path)
 
 
 def test_repeats_are_written_out(tmp_path):

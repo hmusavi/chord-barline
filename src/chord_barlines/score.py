@@ -11,6 +11,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+from pathlib import PurePosixPath
 
 import pypdfium2
 from PIL import Image, ImageOps
@@ -153,14 +154,48 @@ def _musicxml_root(path: Path) -> ET.Element:
     if path.suffix.lower() == ".mxl":
         with zipfile.ZipFile(path) as archive:
             names = archive.namelist()
-            score_name = next(
-                (name for name in names if name.lower().endswith(".musicxml")),
-                next((name for name in names if name.lower().endswith(".xml")), None),
+            score_name = None
+            container_name = next(
+                (name for name in names if name.lower() == "meta-inf/container.xml"),
+                None,
             )
+            if container_name:
+                container = ET.fromstring(archive.read(container_name))
+                rootfile = next(
+                    (
+                        element
+                        for element in container.iter()
+                        if element.tag.endswith("rootfile")
+                    ),
+                    None,
+                )
+                if rootfile is not None:
+                    member = PurePosixPath(rootfile.get("full-path", ""))
+                    if member.is_absolute() or ".." in member.parts:
+                        raise ScoreError(f"{path.name} has an invalid score path")
+                    score_name = member.as_posix()
+            if score_name not in names:
+                score_name = next(
+                    (name for name in names if name.lower().endswith(".musicxml")),
+                    next(
+                        (
+                            name
+                            for name in names
+                            if name.lower().endswith(".xml")
+                            and name.lower() != "meta-inf/container.xml"
+                        ),
+                        None,
+                    ),
+                )
             if score_name is None:
                 raise ScoreError(f"{path.name} does not contain a MusicXML score")
-            return ET.fromstring(archive.read(score_name))
-    return ET.parse(path).getroot()
+            root = ET.fromstring(archive.read(score_name))
+    else:
+        root = ET.parse(path).getroot()
+    for element in root.iter():
+        if "}" in element.tag:
+            element.tag = element.tag.rsplit("}", 1)[1]
+    return root
 
 
 def _tag(element: ET.Element, name: str) -> str:
