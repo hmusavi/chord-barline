@@ -16,7 +16,7 @@ chord-barlines turns a chord-and-lyrics PDF into a chart you can play in time.
 Such charts show which chord to play over which word, but not how long each chord
 lasts. This app adds the missing bar lines, so you can see where each bar starts.
 
-- **Bar lines from a music score.** Upload the song as MusicXML or MIDI, and the
+- **Bar lines from a music score.** Upload the song as MusicXML, and the
   app matches its chords to those of your chart. This happens without AI.
 - **Bar lines from Claude.** Without a score, Claude suggests them from the chord
   names and positions, and you can correct them in a chat. The chart's lyrics are
@@ -109,7 +109,7 @@ symbols above the staff. A different key is fine.
 
 "Add bar lines from the score" matches the chart's chords to the score's chords
 and replaces the whole bar list; the reply keeps a copy of the old one. It needs
-MusicXML, or a MIDI file with full chords. If the score has no chord symbols, the
+MusicXML. If the score has no chord symbols, the
 chords are worked out from its notes, which is less certain. A score that does
 not fit the chart is refused.
 
@@ -118,12 +118,11 @@ Claude gets the score only if you send a message:
 | Format | Files | What Claude receives |
 |---|---|---|
 | MusicXML (best) | `.mxl`, `.musicxml`, `.xml` | bars, beats, chords and rehearsal marks |
-| MIDI | `.mid`, `.midi` | bars, beats and notes |
 | PDF | `.pdf`, up to 50 pages | the pages, **including any lyrics** |
 | Photos or scans | `.jpg`, `.png`, `.webp` | the pages, **including any lyrics** |
 
 The key, tempo and time signature are read from the score: at once for MusicXML
-and MIDI, and with your first message for a PDF or photos. Values you typed are
+and with your first message for a PDF or photos. Values you typed are
 kept. If a score's stated key does not fit its notes, the key is left for Claude
 to settle. If the score is in another key than the chart, correct the key
 yourself.

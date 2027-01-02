@@ -127,7 +127,7 @@ def _score_outputs(session: Session | None) -> tuple:
     """Values for the score button, remove button and score status."""
     score = session.score if session else None
     if score is None:
-        status = "Optional: MusicXML (best), MIDI, PDF, or photos of the pages."
+        status = "Optional: MusicXML (best), PDF, or photos of the pages."
     elif score.sends_pages:
         status = (
             f"**{score.name}**: only Claude can read a PDF or photo. ⚠️ These pages, "

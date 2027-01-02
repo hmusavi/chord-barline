@@ -1,7 +1,6 @@
 # For Hugging Face Spaces only. Keep in step with pyproject.toml.
 # Gradio is left out: its version is set at the top of README.md.
 anthropic>=2.25.0
-music21>=10.5.3
 pdfplumber>=0.11
 pillow>=13.0.0
 pypdf>=5

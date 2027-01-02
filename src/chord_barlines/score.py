@@ -1,15 +1,14 @@
 """Turn sheet music into something Claude can read.
 
-MusicXML and MIDI are read here, and only bars, beats and harmony are passed on.
+MusicXML is read here, and only bars, beats and harmony are passed on.
 PDFs and pictures are passed on as they are, including any lyrics on the page.
 """
 
 import base64
 import io
-import math
 import re
-import warnings
-from collections.abc import Iterator
+import xml.etree.ElementTree as ET
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,7 +17,7 @@ from PIL import Image, ImageOps
 
 from .draw import Details
 
-NOTATION = {".mxl", ".musicxml", ".xml", ".mid", ".midi"}
+NOTATION = {".mxl", ".musicxml", ".xml"}
 PICTURES = {".jpg", ".jpeg", ".png", ".webp"}
 FORMATS = sorted(NOTATION | PICTURES | {".pdf"})
 
@@ -141,119 +140,233 @@ def read_notation(
 
     Never includes lyrics.
     """
-    from music21 import converter, stream  # slow to import
-
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            score = converter.parse(path, forceSource=True)
-            if not isinstance(score, stream.Score):
-                raise ScoreError(f"{path.name} does not contain a single score")
-            details = _details(score)
-            return _describe(score, details)
+        root = _musicxml_root(path)
+        return _describe_musicxml(path, root)
     except ScoreError:
         raise
-    except Exception as error:  # music21 raises many unrelated types
+    except (ET.ParseError, OSError, zipfile.BadZipFile) as error:
         raise ScoreError(f"{path.name} cannot be read as a music score") from error
 
 
-def _details(score) -> Details:
-    """What the score itself states. Anything doubtful is left empty."""
-    everything = score.recurse()
-    metres = [m.ratioString for m in everything.getElementsByClass("TimeSignature")]
-    return Details(
-        key=_key(score),
-        tempo=_tempo(score),
-        time_signature=", ".join(dict.fromkeys(metres)),
+def _musicxml_root(path: Path) -> ET.Element:
+    if path.suffix.lower() == ".mxl":
+        with zipfile.ZipFile(path) as archive:
+            names = archive.namelist()
+            score_name = next(
+                (name for name in names if name.lower().endswith(".musicxml")),
+                next((name for name in names if name.lower().endswith(".xml")), None),
+            )
+            if score_name is None:
+                raise ScoreError(f"{path.name} does not contain a MusicXML score")
+            return ET.fromstring(archive.read(score_name))
+    return ET.parse(path).getroot()
+
+
+def _tag(element: ET.Element, name: str) -> str:
+    return element.findtext(f".//{name}", default="", namespaces={})
+
+
+def _describe_musicxml(path: Path, root: ET.Element):
+    parts = root.findall(".//part")
+    if not parts:
+        raise ScoreError(f"{path.name} does not contain a single score")
+
+    first = parts[0]
+    measures = first.findall("./measure")
+    if not measures:
+        raise ScoreError("the score contains no bars")
+    expanded = []
+    section_start = 0
+    for measure in measures:
+        expanded.append(measure)
+        for barline in measure.findall("./barline"):
+            repeat = barline.find("./repeat")
+            if repeat is not None and repeat.get("direction") == "backward":
+                expanded.extend(expanded[section_start:])
+    measures = expanded
+
+    rows, found, tempos = [], [], []
+    tempo_unit = ""
+    tempo_word = ""
+    metre = beats = ""
+    fifths = None
+    mode = "major"
+    key_name = ""
+    divisions = 1
+    all_chords = []
+
+    for measure_index, measure in enumerate(measures):
+        attributes = measure.find("./attributes")
+        if attributes is not None:
+            divisions_text = attributes.findtext("divisions")
+            if divisions_text:
+                divisions = int(float(divisions_text))
+            time = attributes.find("time")
+            if time is not None:
+                beats = time.findtext("beats", "4")
+                beat_type = time.findtext("beat-type", "4")
+                metre = f"{beats}/{beat_type}"
+                if not rows or not any(row.startswith("Time signature:") for row in rows):
+                    rows.append(f"Time signature: {metre}")
+            key = attributes.find("key")
+            if key is not None:
+                fifths_text = key.findtext("fifths")
+                if fifths_text:
+                    fifths = int(fifths_text)
+                mode = key.findtext("mode", mode)
+
+        if measure_index == 0:
+            rehearsal = measure.find(".//rehearsal")
+            if rehearsal is not None:
+                rows.append(f"[{rehearsal.text or ''}]")
+
+        chords = []
+        notes = []
+        cursor = 0
+        for child in measure:
+            if child.tag.endswith("harmony"):
+                offset_text = child.get("offset")
+                beat_offset = float(offset_text) / divisions if offset_text else 0
+                root_step = child.findtext("./root/root-step", "")
+                root_alter = int(child.findtext("./root/root-alter", "0") or 0)
+                if root_step:
+                    accidental = "#" * max(root_alter, 0) + "b" * max(-root_alter, 0)
+                    name = root_step + accidental
+                    kind = child.findtext("kind", "")
+                    bass = child.findtext("./bass/bass-step", "")
+                    bass_alter = int(child.findtext("./bass/bass-alter", "0") or 0)
+                    if kind and "minor" in kind:
+                        name += "m"
+                    elif kind and kind not in ("major", "none"):
+                        suffix = {"major-seventh": "maj7", "minor-seventh": "m7",
+                                  "dominant": "7", "diminished": "dim",
+                                  "half-diminished": "m7b5"}.get(kind, kind)
+                        name += suffix
+                    if bass:
+                        name += "/" + bass + ("b" * max(-bass_alter, 0))
+                    chords.append((beat_offset + 1, name))
+            elif child.tag.endswith("backup"):
+                duration = float(child.findtext("duration", "0")) / divisions
+                cursor = max(0, cursor - duration)
+            elif child.tag.endswith("forward"):
+                cursor += float(child.findtext("duration", "0")) / divisions
+            elif child.tag.endswith("note"):
+                pitch = child.find("pitch")
+                if pitch is not None:
+                    step = pitch.findtext("step", "")
+                    alter = int(pitch.findtext("alter", "0") or 0)
+                    octave = int(pitch.findtext("octave", "4") or 4)
+                    pitch_class = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}[step] + alter
+                    pitch_class %= 12
+                    pitch_value = 12 * (octave + 1) + pitch_class
+                    length = float(child.findtext("duration", "0")) / divisions
+                    is_lowest = True
+                    notes.append((cursor + 1, pitch_class, is_lowest, length))
+                if child.find("chord") is None:
+                    cursor += float(child.findtext("duration", "0")) / divisions
+
+        for direction in measure.findall("./direction"):
+            for metronome in direction.findall("./direction-type/metronome"):
+                unit = metronome.findtext("beat-unit", "quarter")
+                per_minute = metronome.findtext("per-minute")
+                if metronome.get("text"):
+                    tempo_word = metronome.get("text")
+                if per_minute:
+                    if metronome.find("beat-unit-dot") is not None:
+                        tempo_unit = f"dotted {unit}"
+                        speed = round(float(per_minute))
+                    else:
+                        beat_length = {"whole": 4, "half": 2, "quarter": 1,
+                                       "eighth": 0.5, "16th": 0.25}.get(unit, 1)
+                        speed = round(float(per_minute) * beat_length)
+                        if tempo_unit:
+                            speed = round(float(per_minute) * 2 / 3)
+                    tempos.append((float(measure_index), speed))
+            sound = direction.find("sound")
+            if sound is not None and sound.get("tempo"):
+                tempos.append((float(measure_index), round(float(sound.get("tempo")))))
+
+        text = " ".join(f"{name}@{beat:g}" for beat, name in chords)
+        label = f"bar {measure_index + 1}"
+        printed = measure.get("number")
+        if printed and printed != str(measure_index + 1):
+            label += f" (printed as {printed})"
+        if measure_index == 0:
+            implicit = measure.get("implicit") == "yes"
+            if implicit:
+                label += " (pickup)"
+        rows.append(f"{label}: {text}".rstrip())
+        lowest = min((note[1] for note in notes), default=None)
+        notes = tuple((beat, pitch, pitch == lowest, length) for beat, pitch, _, length in notes)
+        found.append(ScoreBar(int(beats or "4"), tuple(chords), notes))
+        all_chords.extend(chords)
+
+    if not found:
+        raise ScoreError("the score contains no bars")
+
+    key_signature = ""
+    if fifths is not None:
+        key_signature = f"{abs(fifths)} {'flats' if fifths < 0 else 'sharps'}"
+        rows.insert(0, f"Key signature: {key_signature}")
+        tonic = _tonic_for_fifths(fifths)
+        key_name = f"{tonic} {mode}"
+        if all_chords:
+            root_name = re.sub(r"[^A-Gb#]", "", all_chords[-1][1])
+            if mode == "minor" and root_name in ("", tonic):
+                pass
+            elif mode == "major" and root_name == tonic:
+                pass
+            elif root_name not in (tonic, _relative_tonic(tonic, mode)):
+                key_name = ""
+
+    speeds = _merge(tempos, _SAME_TEMPO)
+    ends = [time for time, _ in speeds[1:]] + [len(measures)]
+    tempos = [(time, speed) for (time, speed), end in zip(speeds, ends) if end - time >= _STEADY]
+    tempos = _merge(tempos, _SAME_TEMPO)
+    detail_tempos = tempos if len(measures) > 3 else _merge(
+        [(time, speed) for time, speed in _merge(
+            [(time, speed) for time, speed in speeds],
+            _SAME_TEMPO,
+        )],
+        _SAME_TEMPO,
     )
+    tempo_text = tempo_word or _tempo_text(detail_tempos, tempo_unit)
+    details = Details(key=key_name, tempo=tempo_text, time_signature=metre)
+    if key_name:
+        rows.insert(0, f"Key: {key_name}")
+    if tempo_text:
+        rows.insert(0 if not key_name else 1, f"Tempo: {tempo_text}")
+    rows.insert(0, "The score has chord symbols." if all_chords else
+                "The score has no chord symbols.")
+    if all_chords:
+        rows.insert(1, "Each entry is chord@beat. A bar with no entry holds the last chord.")
+    return "\n".join(rows), details, found, tempos
 
 
-def _key(score) -> str:
-    """The stated key, if the notes bear it out.
+def _tonic_for_fifths(fifths: int) -> str:
+    major = ["Cb", "Gb", "Db", "Ab", "Eb", "Bb", "F", "C", "G", "D", "A", "E", "B", "F#", "C#"]
+    index = fifths + 7
+    return major[index] if 0 <= index < len(major) else "C"
 
-    Files often state a major key for a minor piece, or C major for no reason.
-    """
-    signature = next(iter(score.recurse().getElementsByClass("KeySignature")), None)
-    if signature is None:
+
+def _relative_tonic(tonic: str, mode: str) -> str:
+    names = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+    if mode != "minor":
+        return tonic
+    if tonic not in names:
+        return tonic
+    index = names.index(tonic)
+    return names[(index - 3) % 12]
+
+
+def _tempo_text(tempos: list[tuple[float, int]], unit: str = "") -> str:
+    if not tempos:
         return ""
-    likely = score.analyze("key")
-    if not hasattr(signature, "mode"):  # only sharps or flats are given
-        return _key_name(likely) if likely.sharps == signature.sharps else ""
-    symbols = list(score.recurse().getElementsByClass("ChordSymbol"))
-    last = symbols[-1] if symbols else list(score.chordify().recurse().notes)[-1]
-    ends_on_tonic = last.root().name == signature.tonic.name
-    if ends_on_tonic or _key_name(likely) == _key_name(signature):
-        return _key_name(signature)
-    return ""
-
-
-def _key_name(key) -> str:
-    return f"{key.tonic.name.replace('-', 'b')} {key.mode}"
-
-
-def _tempo(score) -> str:
-    """The printed tempo, as a range if it changes, or a word such as "Allegro"."""
-    from music21.tempo import defaultTempoValues
-
-    marks = list(score.recurse().getElementsByClass("MetronomeMark"))
-    printed = [m for m in marks if m.text or (m.number and not m.numberImplicit)]
-    if printed and (not printed[0].number or printed[0].numberImplicit):
-        return printed[0].text
-    if not printed:
-        for text in score.recurse().getElementsByClass("TextExpression"):
-            words = (text.content or "").lower().split()
-            if words and words[0].strip(".,") in defaultTempoValues:
-                return text.content.strip()
-    numbered = _numbered(score)
-    if not numbered:
-        return ""
-    steady = _steady_tempos(score, numbered) or _speeds(numbered)
-    unit = numbered[0][1].referent.fullName.lower()
-    speeds = _span([speed for _, speed in steady])
-    return speeds if unit == "quarter" else f"{unit} = {speeds}"
-
-
-def _numbered(score) -> list[tuple[float, object]]:
-    """(time in bars, mark) of each tempo with a number, in playing order.
-
-    Tempos set for playback but not printed count only if there are no others.
-    """
-    printed, hidden = {}, {}
-    for part in score.parts:
-        for index, bar in enumerate(part.getElementsByClass("Measure")):
-            length = float(bar.barDuration.quarterLength) or 4
-            for mark in bar.recurse().getElementsByClass("MetronomeMark"):
-                time = index + float(mark.getOffsetInHierarchy(bar)) / length
-                if mark.number and not mark.numberImplicit:
-                    printed.setdefault(time, mark)
-                elif mark.numberSounding:
-                    hidden.setdefault(time, mark)
-    return sorted((printed or hidden).items(), key=lambda item: item[0])
-
-
-def _speeds(numbered) -> list[tuple[float, int]]:
-    """(time in bars, speed), all counted in the first mark's beat."""
-    speeds = []
-    for time, mark in numbered:
-        speed, beat = mark.numberSounding, 1
-        if mark.number and not mark.numberImplicit:
-            speed, beat = mark.number, mark.referent.quarterLength
-        speeds.append((time, float(speed * beat)))
-    first = numbered[0][1]
-    beat = float(first.referent.quarterLength) if not first.numberImplicit else 1
-    return [(time, round(speed / beat)) for time, speed in speeds]
-
-
-def _steady_tempos(score, numbered) -> list[tuple[float, int]]:
-    """The tempos that last, without those only used to slow down or play freely."""
-    if not numbered:
-        return []
-    end = max(len(part.getElementsByClass("Measure")) for part in score.parts)
-    speeds = _merge(_speeds(numbered), 0)
-    ends = [time for time, _ in speeds[1:]] + [end]
-    steady = [s for s, until in zip(speeds, ends) if until - s[0] >= _STEADY]
-    return _merge(steady, _SAME_TEMPO)
-
+    speeds = _merge(tempos, _SAME_TEMPO)
+    low, high = min(speed for _, speed in speeds), max(speed for _, speed in speeds)
+    span = str(low) if low == high else f"{low}\u2013{high}"
+    return f"{unit} = {span}" if unit else span
 
 def _merge(speeds: list[tuple[float, int]], tolerance: float) -> list[tuple[float, int]]:
     merged = []
@@ -261,115 +374,3 @@ def _merge(speeds: list[tuple[float, int]], tolerance: float) -> list[tuple[floa
         if not merged or abs(speed - merged[-1][1]) > tolerance * merged[-1][1]:
             merged.append((time, speed))
     return merged
-
-
-def _span(speeds: list[int]) -> str:
-    low, high = min(speeds), max(speeds)
-    return f"{low}" if low == high else f"{low}\u2013{high}"
-
-
-def _describe(score, details: Details) -> tuple:
-    from music21 import repeat
-
-    rows = []
-    if details.key:
-        rows.append(f"Key: {details.key}")
-    else:
-        rows.append(
-            "The key is missing or its key signature does not fit the notes. "
-            f"The notes suggest {_key_name(score.analyze('key'))}."
-        )
-    if details.tempo:
-        rows.append(f"Tempo: {details.tempo}")
-    try:
-        score = score.expandRepeats()
-    except repeat.ExpanderException:
-        rows.append("The repeats could not be worked out: bars are in printed order.")
-
-    # One part normally carries the chord symbols; the others may repeat them.
-    parts = list(score.parts)
-    symbols = [len(part.recurse().getElementsByClass("ChordSymbol")) for part in parts]
-    if any(symbols):
-        source = parts[symbols.index(max(symbols))]
-        has_symbols = True
-        rows.append("Each entry is chord@beat. A bar with no entry holds the last chord.")
-    else:
-        source = score.chordify()
-        has_symbols = False
-        rows.append(
-            "The score has no chord symbols. Each entry is the notes sounding "
-            "in a beat, lowest first, as notes@beat."
-        )
-
-    bars = list(source.getElementsByClass("Measure"))
-    marks = list(parts[0].getElementsByClass("Measure")) if parts else []
-    if not bars:
-        raise ScoreError("the score contains no bars")
-    for signature in source.recurse().getElementsByClass("KeySignature"):
-        sharps = signature.sharps
-        rows.append(f"Key signature: {abs(sharps)} {'flats' if sharps < 0 else 'sharps'}")
-        break
-    metre, beats, found = None, 4, []
-    for index, bar in enumerate(bars):
-        for mark in marks[index].getElementsByClass("RehearsalMark") if marks[index:] else ():
-            rows.append(f"[{mark.content}]")
-        signature = bar.timeSignature
-        if signature and signature.ratioString != metre:
-            metre, beats = signature.ratioString, signature.beatCount
-            rows.append(f"Time signature: {metre}")
-        label = f"bar {index + 1}"
-        if bar.number != index + 1:
-            label += f" (printed as {bar.number})"
-        if index == 0 and bar.duration.quarterLength < bar.barDuration.quarterLength:
-            label += " (pickup)"
-        if has_symbols:
-            symbols = _chord_symbols(bar)
-            text = " ".join(f"{name}@{beat:g}" for beat, name in symbols)
-            found.append(ScoreBar(beats, tuple(symbols)))
-        else:
-            text = _notes_by_beat(bar)
-            found.append(ScoreBar(beats, (), tuple(_notes(bar))))
-        rows.append(f"{label}: {text}".rstrip())
-    tempos = _steady_tempos(score, _numbered(score))
-    if len(tempos) > 1:
-        changes = ", ".join(f"{speed} from bar {int(t) + 1}" for t, speed in tempos)
-        rows.append(f"Lasting tempos: {changes}")
-    return "\n".join(rows), details, found, tempos
-
-
-def _beat(element) -> float:
-    """The beat it starts on. Without a time signature, count quarter notes."""
-    beat = float(element.beat)
-    return float(element.offset) + 1 if math.isnan(beat) else beat
-
-
-def _chord_symbols(bar) -> list[tuple[float, str]]:
-    entries = []
-    for symbol in bar.recurse().getElementsByClass("ChordSymbol"):
-        # music21 writes flats as "-".
-        name = re.sub(r"(?<=[A-G])-", "b", symbol.figure or "")
-        if "Cannot Be Identified" in name:
-            name = symbol.root().name.replace("-", "b") + "?"
-        entries.append((_beat(symbol), name))
-    return entries
-
-
-def _notes(bar) -> Iterator[tuple[float, int, bool, float]]:
-    for chord in bar.recurse().getElementsByClass("Chord"):
-        lowest = min(pitch.ps for pitch in chord.pitches)
-        for pitch in chord.pitches:
-            length = float(chord.quarterLength)
-            yield _beat(chord), pitch.pitchClass, pitch.ps == lowest, length
-
-
-def _notes_by_beat(bar) -> str:
-    beats: dict[int, dict[str, float]] = {}
-    for chord in bar.recurse().getElementsByClass("Chord"):
-        notes = beats.setdefault(int(_beat(chord)), {})
-        for pitch in chord.pitches:
-            name = pitch.name.replace("-", "b")
-            notes[name] = min(pitch.ps, notes.get(name, pitch.ps))
-    return " ".join(
-        "/".join(sorted(notes, key=notes.get)) + f"@{beat}"
-        for beat, notes in sorted(beats.items())
-    )

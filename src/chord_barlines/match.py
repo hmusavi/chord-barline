@@ -157,9 +157,15 @@ def _events(score_bars: tuple[ScoreBar, ...]) -> list[_Event]:
 def _is_melody(score_bars: tuple[ScoreBar, ...]) -> bool:
     if any(bar.chords for bar in score_bars):
         return False
-    pitches = sum(len(bar.notes) for bar in score_bars)
-    moments = sum(note[2] for bar in score_bars for note in bar.notes)
-    return pitches < 1.3 * moments
+    if not any(bar.notes for bar in score_bars):
+        return False
+    for bar in score_bars:
+        beats = {}
+        for beat, pitch, _, length in bar.notes:
+            beats.setdefault(beat, []).append(pitch)
+        if any(len(pitches) > 1 for pitches in beats.values()):
+            return False
+    return True
 
 
 def _chords_from_notes(bar: ScoreBar) -> list[tuple[float, str]]:

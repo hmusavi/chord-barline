@@ -1,6 +1,6 @@
 import gradio as gr
 import pytest
-from music21 import note, stream
+import xml.etree.ElementTree as ET
 from test_chat import fake_client, text
 from test_extract import make_pdf
 from test_score import make_score
@@ -84,9 +84,21 @@ def test_the_same_notes_under_two_names(one, other):
 
 
 def test_unaccompanied_melody_is_explained(tmp_path):
-    part = stream.Part([note.Note(n, quarterLength=1) for n in ("G4", "B4", "D5", "C5") * 4])
-    path = tmp_path / "m.mid"
-    stream.Score([part]).write("midi", fp=str(path))
+    path = tmp_path / "m.musicxml"
+    score = ET.Element("score-partwise")
+    part = ET.SubElement(score, "part")
+    measure = ET.SubElement(part, "measure", {"number": "1"})
+    attributes = ET.SubElement(measure, "attributes")
+    time = ET.SubElement(attributes, "time")
+    ET.SubElement(time, "beats").text = "4"
+    ET.SubElement(time, "beat-type").text = "4"
+    for step in ("G", "B", "D", "C"):
+        note = ET.SubElement(measure, "note")
+        pitch = ET.SubElement(note, "pitch")
+        ET.SubElement(pitch, "step").text = step
+        ET.SubElement(pitch, "octave").text = "4"
+        ET.SubElement(note, "duration").text = "1"
+    ET.ElementTree(score).write(path, encoding="utf-8", xml_declaration=True)
     chart = extract_chords(make_pdf(tmp_path / "c.pdf", [(50, 100, "G    C")]))
     with pytest.raises(MatchError, match="one note at a time"):
         match_bars(chart, load_score([path]).bars)
