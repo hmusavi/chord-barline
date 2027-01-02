@@ -207,19 +207,18 @@ def _describe_musicxml(path: Path, root: ET.Element):
     if not parts:
         raise ScoreError(f"{path.name} does not contain a single score")
 
-    first = parts[0]
-    measures = first.findall("./measure")
-    if not measures:
+    measures_by_part = [part.findall("./measure") for part in parts]
+    if not measures_by_part[0]:
         raise ScoreError("the score contains no bars")
-    expanded = []
+    expanded_indices = []
     section_start = 0
-    for measure in measures:
-        expanded.append(measure)
+    for measure_index, measure in enumerate(measures_by_part[0]):
+        expanded_indices.append(measure_index)
         for barline in measure.findall("./barline"):
             repeat = barline.find("./repeat")
             if repeat is not None and repeat.get("direction") == "backward":
-                expanded.extend(expanded[section_start:])
-    measures = expanded
+                expanded_indices.extend(expanded_indices[section_start:])
+    measures = [measures_by_part[0][index] for index in expanded_indices]
 
     rows, found, tempos = [], [], []
     tempo_unit = ""
@@ -228,15 +227,17 @@ def _describe_musicxml(path: Path, root: ET.Element):
     fifths = None
     mode = "major"
     key_name = ""
-    divisions = 1
+    part_divisions = [1.0] * len(parts)
     all_chords = []
 
-    for measure_index, measure in enumerate(measures):
+    for playback_index, (source_measure_index, measure) in enumerate(
+        zip(expanded_indices, measures, strict=True)
+    ):
         attributes = measure.find("./attributes")
         if attributes is not None:
             divisions_text = attributes.findtext("divisions")
             if divisions_text:
-                divisions = int(float(divisions_text))
+                part_divisions[0] = float(divisions_text)
             time = attributes.find("time")
             if time is not None:
                 beats = time.findtext("beats", "4")
@@ -251,57 +252,78 @@ def _describe_musicxml(path: Path, root: ET.Element):
                     fifths = int(fifths_text)
                 mode = key.findtext("mode", mode)
 
-        if measure_index == 0:
+        if playback_index == 0:
             rehearsal = measure.find(".//rehearsal")
             if rehearsal is not None:
                 rows.append(f"[{rehearsal.text or ''}]")
 
         chords = []
         notes = []
-        cursor = 0
-        for child in measure:
-            if child.tag.endswith("harmony"):
-                offset_text = child.get("offset")
-                beat_offset = float(offset_text) / divisions if offset_text else 0
-                root_step = child.findtext("./root/root-step", "")
-                root_alter = int(child.findtext("./root/root-alter", "0") or 0)
-                if root_step:
-                    accidental = "#" * max(root_alter, 0) + "b" * max(-root_alter, 0)
-                    name = root_step + accidental
-                    kind = child.findtext("kind", "")
-                    bass = child.findtext("./bass/bass-step", "")
-                    bass_alter = int(child.findtext("./bass/bass-alter", "0") or 0)
-                    if kind and "minor" in kind:
-                        name += "m"
-                    elif kind and kind not in ("major", "none"):
-                        suffix = {"major-seventh": "maj7", "minor-seventh": "m7",
-                                  "dominant": "7", "diminished": "dim",
-                                  "half-diminished": "m7b5"}.get(kind, kind)
-                        name += suffix
-                    if bass:
-                        name += "/" + bass + ("b" * max(-bass_alter, 0))
-                    chords.append((beat_offset + 1, name))
-            elif child.tag.endswith("backup"):
-                duration = float(child.findtext("duration", "0")) / divisions
-                cursor = max(0, cursor - duration)
-            elif child.tag.endswith("forward"):
-                cursor += float(child.findtext("duration", "0")) / divisions
-            elif child.tag.endswith("note"):
-                pitch = child.find("pitch")
-                if pitch is not None:
-                    step = pitch.findtext("step", "")
-                    alter = int(pitch.findtext("alter", "0") or 0)
-                    octave = int(pitch.findtext("octave", "4") or 4)
-                    pitch_class = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}[step] + alter
-                    pitch_class %= 12
-                    pitch_value = 12 * (octave + 1) + pitch_class
-                    length = float(child.findtext("duration", "0")) / divisions
-                    is_lowest = True
-                    notes.append((cursor + 1, pitch_class, is_lowest, length))
-                if child.find("chord") is None:
+        tempo_directions = []
+        for part_index, part_measures in enumerate(measures_by_part):
+            if source_measure_index >= len(part_measures):
+                continue
+            part_measure = part_measures[source_measure_index]
+            attributes = part_measure.find("./attributes")
+            if attributes is not None:
+                divisions_text = attributes.findtext("divisions")
+                if divisions_text:
+                    part_divisions[part_index] = float(divisions_text)
+            divisions = part_divisions[part_index]
+            cursor = 0.0
+            last_note_onset = 0.0
+            for child in part_measure:
+                if child.tag.endswith("harmony"):
+                    offset_text = child.get("offset")
+                    beat_offset = float(offset_text) / divisions if offset_text else 0
+                    root_step = child.findtext("./root/root-step", "")
+                    root_alter = int(child.findtext("./root/root-alter", "0") or 0)
+                    if root_step:
+                        accidental = "#" * max(root_alter, 0) + "b" * max(-root_alter, 0)
+                        name = root_step + accidental
+                        kind = child.findtext("kind", "")
+                        bass = child.findtext("./bass/bass-step", "")
+                        bass_alter = int(child.findtext("./bass/bass-alter", "0") or 0)
+                        if kind and "minor" in kind:
+                            name += "m"
+                        elif kind and kind not in ("major", "none"):
+                            suffix = {
+                                "major-seventh": "maj7",
+                                "minor-seventh": "m7",
+                                "dominant": "7",
+                                "diminished": "dim",
+                                "half-diminished": "m7b5",
+                            }.get(kind, kind)
+                            name += suffix
+                        if bass:
+                            name += "/" + bass + ("b" * max(-bass_alter, 0))
+                        chords.append((beat_offset + 1, name))
+                elif child.tag.endswith("backup"):
+                    duration = float(child.findtext("duration", "0")) / divisions
+                    cursor = max(0, cursor - duration)
+                elif child.tag.endswith("forward"):
                     cursor += float(child.findtext("duration", "0")) / divisions
+                elif child.tag.endswith("note"):
+                    pitch = child.find("pitch")
+                    is_chord_note = child.find("chord") is not None
+                    onset = last_note_onset if is_chord_note else cursor
+                    if pitch is not None:
+                        step = pitch.findtext("step", "")
+                        alter = int(pitch.findtext("alter", "0") or 0)
+                        octave = int(pitch.findtext("octave", "4") or 4)
+                        pitch_class = (
+                            {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}[step]
+                            + alter
+                        ) % 12
+                        pitch_value = 12 * (octave + 1) + pitch_class
+                        length = float(child.findtext("duration", "0")) / divisions
+                        notes.append((onset + 1, pitch_class, pitch_value, length))
+                    if not is_chord_note:
+                        last_note_onset = cursor
+                        cursor += float(child.findtext("duration", "0")) / divisions
+            tempo_directions.extend(part_measure.findall("./direction"))
 
-        for direction in measure.findall("./direction"):
+        for direction in tempo_directions:
             for metronome in direction.findall("./direction-type/metronome"):
                 unit = metronome.findtext("beat-unit", "quarter")
                 per_minute = metronome.findtext("per-minute")
@@ -317,23 +339,31 @@ def _describe_musicxml(path: Path, root: ET.Element):
                         speed = round(float(per_minute) * beat_length)
                         if tempo_unit:
                             speed = round(float(per_minute) * 2 / 3)
-                    tempos.append((float(measure_index), speed))
+                    tempos.append((float(playback_index), speed))
             sound = direction.find("sound")
             if sound is not None and sound.get("tempo"):
-                tempos.append((float(measure_index), round(float(sound.get("tempo")))))
+                tempos.append((float(playback_index), round(float(sound.get("tempo")))))
 
+        chords = sorted(set(chords), key=lambda chord: chord[0])
         text = " ".join(f"{name}@{beat:g}" for beat, name in chords)
-        label = f"bar {measure_index + 1}"
+        label = f"bar {playback_index + 1}"
         printed = measure.get("number")
-        if printed and printed != str(measure_index + 1):
+        if printed and printed != str(playback_index + 1):
             label += f" (printed as {printed})"
-        if measure_index == 0:
+        if playback_index == 0:
             implicit = measure.get("implicit") == "yes"
             if implicit:
                 label += " (pickup)"
         rows.append(f"{label}: {text}".rstrip())
-        lowest = min((note[1] for note in notes), default=None)
-        notes = tuple((beat, pitch, pitch == lowest, length) for beat, pitch, _, length in notes)
+        lowest_by_beat = {}
+        for beat, _, pitch_value, _ in notes:
+            lowest_by_beat[beat] = min(
+                pitch_value, lowest_by_beat.get(beat, pitch_value)
+            )
+        notes = tuple(
+            (beat, pitch, pitch_value == lowest_by_beat[beat], length)
+            for beat, pitch, pitch_value, length in notes
+        )
         found.append(ScoreBar(int(beats or "4"), tuple(chords), notes))
         all_chords.extend(chords)
 

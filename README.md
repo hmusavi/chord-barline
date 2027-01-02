@@ -110,8 +110,10 @@ symbols above the staff. A different key is fine.
 "Add bar lines from the score" matches the chart's chords to the score's chords
 and replaces the whole bar list; the reply keeps a copy of the old one. It needs
 MusicXML. If the score has no chord symbols, the
-chords are worked out from its notes, which is less certain. A score that does
-not fit the chart is refused.
+chords are estimated from simultaneous notes, which is less certain. A
+monophonic score (one note at a time) does not contain enough information to
+infer chords and cannot be matched. A score that does not fit the chart is
+refused.
 
 Claude gets the score only if you send a message:
 

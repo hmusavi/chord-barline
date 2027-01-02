@@ -119,8 +119,11 @@ def _download_buttons(enabled: bool) -> list[dict]:
 
 def _bars_button(session: Session | None) -> dict:
     if session and session.score:
-        return gr.update(value="Add bar lines from the score")
-    return gr.update(value="Suggest all bar lines with Claude")
+        return gr.update(value="Add bar lines from the score", interactive=True)
+    return gr.update(
+        value="Suggest all bar lines with Claude",
+        interactive=session is not None,
+    )
 
 
 def _score_outputs(session: Session | None) -> tuple:
@@ -190,10 +193,32 @@ def add_bars(history: list, session: Session | None, *details: str) -> Iterator[
     before = session.bar_list()
     try:
         match = session.bars_from_score()
-    except (MatchError, BarListError) as error:
+    except MatchError as error:
+        reason = str(error)
+        if "only one note at a time" in reason:
+            reason = (
+                "This score has no chord symbols and only one note at a time, so "
+                "there is not enough information to match its notes to the chart's "
+                "chords."
+            )
+        history = [
+            *history,
+            {"role": "user", "content": "Add bar lines from the score."},
+            {
+                "role": "assistant",
+                "content": (
+                    f"{reason} No bar lines were changed. Upload a score with chord "
+                    "symbols or simultaneous notes, or send a message asking Claude "
+                    "to suggest bar lines from the chart."
+                ),
+            },
+        ]
+        yield gr.skip(), history, *_chart_outputs(session), *astuple(session.details)
+        return
+    except BarListError as error:
         raise gr.Error(
-            f"The bar lines cannot be taken from this score: {error}. Nothing was "
-            "changed. Send a message if you want Claude to try."
+            f"The chart could not be redrawn with the score's bar lines: {error}. "
+            "Nothing was changed."
         ) from error
     history = [
         *history,

@@ -99,9 +99,65 @@ def test_unaccompanied_melody_is_explained(tmp_path):
         ET.SubElement(pitch, "octave").text = "4"
         ET.SubElement(note, "duration").text = "1"
     ET.ElementTree(score).write(path, encoding="utf-8", xml_declaration=True)
-    chart = extract_chords(make_pdf(tmp_path / "c.pdf", [(50, 100, "G    C")]))
+    pdf = make_pdf(tmp_path / "c.pdf", [(50, 100, "G    C")])
+    chart = extract_chords(pdf)
     with pytest.raises(MatchError, match="one note at a time"):
         match_bars(chart, load_score([path]).bars)
+
+    session, *details = app.open_chart(str(pdf))[:6]
+    session._client, requests = fake_client(text("Claude should not be called"))
+    session.use_score(load_score([path]))
+    before = session.bar_list()
+    output = list(app.add_bars([], session, *details))[-1]
+
+    assert session.bar_list() == before
+    assert len(requests) == 0
+    assert "only one note at a time" in output[1][-1]["content"]
+    assert "No bar lines were changed" in output[1][-1]["content"]
+
+
+def test_multipart_score_uses_accompaniment_for_chord_inference(tmp_path):
+    score = ET.Element("score-partwise")
+    vocal = ET.SubElement(score, "part", {"id": "P1"})
+    piano = ET.SubElement(score, "part", {"id": "P2"})
+
+    for measure_number, root, third, fifth in (
+        ("1", "C", "E", "G"),
+        ("2", "G", "B", "D"),
+    ):
+        for part in (vocal, piano):
+            measure = ET.SubElement(part, "measure", {"number": measure_number})
+            if measure_number == "1":
+                attributes = ET.SubElement(measure, "attributes")
+                ET.SubElement(attributes, "divisions").text = "4"
+                time = ET.SubElement(attributes, "time")
+                ET.SubElement(time, "beats").text = "4"
+                ET.SubElement(time, "beat-type").text = "4"
+
+            steps = ("C",) if part is vocal else (root, third, fifth)
+            for index, step in enumerate(steps):
+                note = ET.SubElement(measure, "note")
+                if index:
+                    ET.SubElement(note, "chord")
+                pitch = ET.SubElement(note, "pitch")
+                ET.SubElement(pitch, "step").text = step
+                ET.SubElement(pitch, "octave").text = "4"
+                ET.SubElement(note, "duration").text = "4"
+
+    path = tmp_path / "multipart.musicxml"
+    ET.ElementTree(score).write(path, encoding="utf-8", xml_declaration=True)
+    score_bars = load_score([path]).bars
+    assert all(
+        len({pitch for beat, pitch, _, _ in bar.notes if beat == 1}) > 1
+        for bar in score_bars
+    )
+
+    chart = extract_chords(
+        make_pdf(tmp_path / "chart.pdf", [(50, 100, "C    G")])
+    )
+    result = match_bars(chart, score_bars)
+
+    assert result.unmatched == []
 
 
 def test_app_uses_the_score_and_not_claude(tmp_path):
@@ -124,6 +180,17 @@ def test_app_uses_the_score_and_not_claude(tmp_path):
     with pytest.raises(gr.Error, match="Only Claude can read"):
         list(app.add_bars([], session, *details))
     assert len(requests) == 1
+
+
+def test_bar_lines_button_requires_an_open_chart():
+    assert app._bars_button(None)["interactive"] is False
+
+
+def test_bar_lines_button_is_enabled_for_open_chart(tmp_path):
+    chart = make_pdf(tmp_path / "chart.pdf", [(50, 100, "G    C")])
+    session, *_ = app.open_chart(str(chart))
+
+    assert app._bars_button(session)["interactive"] is True
 
 
 def test_tempo_changes_are_marked_where_they_start(match):
